@@ -1540,7 +1540,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           isCombinedScene &&
             !livePointCloudPreview &&
             combinedFrames &&
-            combinedFrames.length <= 24 &&
+            combinedFrames.length <= 64 &&
             combinedFrames.some((f) => Boolean(f.hdTextureUrl))
         );
         const nextCombinedHdKey = hasCombinedHdTextures
@@ -1576,7 +1576,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               applyFusionTint(mat);
               mats.push(mat);
 
-              const url = combinedFrames[fi].hdTextureUrl;
+              // Only photos that some part of the model is painted from need loading
+              const used = !combinedViewGroups || combinedViewGroups.some((g) => g.frameIndex === fi && g.count > 0);
+              const url = used ? combinedFrames[fi].hdTextureUrl : undefined;
               if (url) {
                 const img = new Image();
                 const capturedIdx = fi;
