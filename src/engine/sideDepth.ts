@@ -602,21 +602,27 @@ export function joinSides(plain: Outline[], lens: Lens, cameras: SideCamera[], f
     spot[1] = pixelY(o, (R[3] * x + R[4] * y + R[5] * z + S[1]) / spot[2]);
     return spot[0] >= 1 && spot[1] >= 1 && spot[0] <= o.w - 2 && spot[1] <= o.h - 2;
   };
+  const CLEAR = 0.3;
   const at = (x: number, y: number, z: number): number => {
     let sum = 0;
     let weight = 0;
+    let past = 0;
     for (let n = 0; n < outlines.length; n++) {
       if (!land(n, x, y, z)) continue;
       const o = outlines[n];
       const cos = sample(maps[n].trust, o.w, o.h, spot[0], spot[1]);
+      // A photo that plainly sees the surface beyond this spot shows the spot is empty, however steeply it looks
+      const gap = sample(maps[n].far, o.w, o.h, spot[0], spot[1]) - spot[2];
+      if (CLEAR > 0 && cos >= 0.02 && gap > T * CLEAR) past = Math.max(past, Math.min(gap, T) - T * CLEAR);
       if (cos < 0.04) continue;
-      const d = (sample(maps[n].far, o.w, o.h, spot[0], spot[1]) - spot[2]) * cos;
+      const d = gap * cos;
       if (d < -T) continue;
       const k = cos * cos * cos * clamp((d + T) / (T * 0.5), 0, 1);
       sum += k * Math.min(d, T);
       weight += k;
     }
-    return weight > 1e-4 ? sum / weight : NaN;
+    const mean = weight > 1e-4 ? sum / weight : NaN;
+    return past > 0 ? Math.max(Number.isNaN(mean) ? -Infinity : mean, past) : mean;
   };
   const lift = (x: number, y: number, z: number, by: number): void => {
     for (let n = 0; n < outlines.length; n++) {

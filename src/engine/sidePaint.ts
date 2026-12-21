@@ -278,7 +278,7 @@ function seenBy(o: Outline, cam: SideCamera, spot: Float32Array, clean: Float32A
     const cos = (dx * nor[i * 3] + dy * nor[i * 3 + 1] + dz * nor[i * 3 + 2]) / Math.hypot(dx, dy, dz);
     if (cos < 0.08) continue;
     const at = Math.round(v) * W + Math.round(u);
-    if (far - front[at] > span * 0.025) continue;
+    if (far - front[at] > span * 0.012) continue;
     const sure = sample(clean, W, H, u, v);
     if (sure < 0.6) continue;
     // Right next to something in front of it (or behind it) the photo may well show that instead
