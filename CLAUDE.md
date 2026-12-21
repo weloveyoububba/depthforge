@@ -2,6 +2,8 @@
 
 DepthForge 3D is a React 19 + TypeScript + Vite + three.js web app. It turns phone photos and live camera scans into 3D models, using on-device Depth Anything V2 (loaded at runtime from the jsDelivr CDN, `@huggingface/transformers`). It is live at https://weloveyoububba.github.io/depthforge/ and is mainly used on iPhone, added to the Home Screen.
 
+**New here? Read `HANDOFF.md` first (full catch-up), then `NOTES.md`.**
+
 ## Rules (please follow)
 Two Claudes work on this app: **the owner's Claude** and **Triston's Claude** (Triston made the original app). Both may push straight to `main`, and every push to `main` publishes the live site through `.github/workflows/pages.yml`. So:
 
