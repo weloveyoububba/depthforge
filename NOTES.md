@@ -14,6 +14,10 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-21 · Owner's Claude · research only (no app change)
+- Added `research/handheld/` (prototype scripts + STATUS.md). SAM 2.1 tiny video segmentation solves the item cut-out (follows the item through a whole hand-held video). Tracking free hand turns is still unreliable (classic SfM and Depth Anything 3 poses both fall short).
+- Owner chose: build **"flip it and scan again"** for Live Scan next (a second pass joined to the first, so the bottom is included), then alternate with hand-held research.
+
 ### 2026-12-20 · Owner's Claude · v26
 - Faster Live Scan: "Measuring true distances" and "Comparing views" now share the views among up to 3 workers running at once (`fusionClient.ts` → `measureScanInBackground`; new `measureFirst` / `measureSecond` in `scanMeasure.ts`, new `measurePart` message in `fusionWorker.ts`). Results are identical, since each view is computed on its own. Falls back to one worker on any error. Expect about 2–3× on that stage on iPhone (6 cores).
 - Faster 4/8-photo: the floor-pattern search (`floorMatch.ts`) uses running totals per shift instead of re-summing every patch. That stage is 2.3× faster, the whole build ~10–15% faster, and the model is byte-identical on the real test set.
