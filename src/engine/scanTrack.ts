@@ -137,6 +137,7 @@ export async function trackScan(
   const cx = (w - 1) / 2;
   const cy = (h - 1) / 2;
   let F = (Math.max(w, h) - 1) / 2 / Math.tan((startFovDeg * Math.PI) / 360);
+  const F0 = F;
   /** Sensor rotation, world to camera, row by row */
   const G = new Float64Array(n * 9);
   pictures.forEach((p, i) => rowsOf(blind ? new THREE.Quaternion() : p.quat!, G, i * 9));
@@ -633,8 +634,12 @@ export async function trackScan(
     // Without a sensor keep the turn that best explains how the picture slid: the fit above can't tell a
     // turn from a sideways step, and its mistakes would pile up from picture to picture
     if (blind) lastTurn.set(rel);
+    // Fast turns smear and skew a phone picture (its rows are read one after another), which no single
+    // movement explains to the pixel: then allow what most matches miss by
+    const typical = why ? why.miss.slice().sort((x, y) => x - y)[why.miss.length >> 1] : 0;
+    const allow = typical > 1 ? Math.min(4, 2.5 * typical) : 1.6;
     for (const [q, r] of raw.entries()) {
-      if (why && why.miss[q] > 1.6) continue;
+      if (why && why.miss[q] > allow) continue;
       tracks[r.c.k].obs.push(j, r.u, r.v);
       next.push(r.c.k);
     }
@@ -1018,6 +1023,9 @@ export async function trackScan(
         for (let d = 0; d < 3; d++) C[c * 3 + d] += x[s * 6 + 3 + d];
       });
       if (L >= 0) F *= Math.exp(Math.max(-0.1, Math.min(0.1, x[L])));
+      // Without a sensor little pins the lens down (a narrower lens and a flatter scene look alike), so it
+      // may only settle near the usual phone lens
+      if (blind) F = Math.max(F0 / 1.08, Math.min(F0 * 1.08, F));
       const after = cost();
       if (after < now) {
         const gain = (now - after) / now;

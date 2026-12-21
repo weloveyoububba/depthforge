@@ -1647,6 +1647,218 @@ function vertexNormals(pos: Float32Array, tri: Uint32Array): Float32Array {
   return nor;
 }
 
+/** Distance of the finished surface itself as seen by a view, 0 where nothing is */
+function surfaceDistance(view: FusionView, pos: Float32Array, tri: Uint32Array, scratch: Float32Array): Float32Array {
+  const { w, h, r, cam, tanX, tanY } = view;
+  const out = new Float32Array(w * h);
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i] - cam.x;
+    const y = pos[i + 1] - cam.y;
+    const z = pos[i + 2] - cam.z;
+    const cz = -(r[6] * x + r[7] * y + r[8] * z);
+    scratch[i] = ((r[0] * x + r[1] * y + r[2] * z) / (cz * tanX) + 1) * 0.5 * (w - 1);
+    scratch[i + 1] = (1 - (r[3] * x + r[4] * y + r[5] * z) / (cz * tanY)) * 0.5 * (h - 1);
+    scratch[i + 2] = cz;
+  }
+  for (let t = 0; t < tri.length; t += 3) {
+    const a = tri[t] * 3;
+    const b = tri[t + 1] * 3;
+    const c = tri[t + 2] * 3;
+    const za = scratch[a + 2];
+    const zb = scratch[b + 2];
+    const zc = scratch[c + 2];
+    if (za < 0.1 || zb < 0.1 || zc < 0.1) continue;
+    const ax = scratch[a];
+    const ay = scratch[a + 1];
+    const ex = scratch[b] - ax;
+    const ey = scratch[b + 1] - ay;
+    const fx = scratch[c] - ax;
+    const fy = scratch[c + 1] - ay;
+    const area = ex * fy - ey * fx;
+    if (Math.abs(area) < 1e-9) continue;
+    const x0 = Math.max(0, Math.ceil(ax + Math.min(0, ex, fx)));
+    const x1 = Math.min(w - 1, Math.floor(ax + Math.max(0, ex, fx)));
+    const y0 = Math.max(0, Math.ceil(ay + Math.min(0, ey, fy)));
+    const y1 = Math.min(h - 1, Math.floor(ay + Math.max(0, ey, fy)));
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        const m = ((x - ax) * fy - (y - ay) * fx) / area;
+        const n = (ex * (y - ay) - ey * (x - ax)) / area;
+        if (m < -1e-4 || n < -1e-4 || m + n > 1.0001) continue;
+        const z = za + m * (zb - za) + n * (zc - za);
+        const p = y * w + x;
+        if (!out[p] || z < out[p]) out[p] = z;
+      }
+  }
+  return out;
+}
+
+/** How far each pixel is from the nearest outline (a jump in distance), in pixels up to `reach` */
+function outlineDistance(w: number, h: number, maps: Float32Array[], reach: number, jump: number): Float32Array {
+  const out = new Float32Array(w * h).fill(reach);
+  for (const d of maps)
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        for (const q of [x + 1 < w ? p + 1 : -1, y + 1 < h ? p + w : -1]) {
+          if (q < 0 || (!d[p] && !d[q])) continue;
+          if (!d[p] || !d[q] || Math.abs(d[p] - d[q]) > Math.max(jump, Math.min(d[p], d[q]) * EDGE_STEP)) out[p] = out[q] = 0;
+        }
+      }
+  const D = 1.4;
+  for (let y = 1; y < h; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      out[p] = Math.min(out[p], out[p - 1] + 1, out[p - w] + 1, out[p - w - 1] + D, out[p - w + 1] + D);
+    }
+  for (let y = h - 2; y >= 0; y--)
+    for (let x = w - 2; x > 0; x--) {
+      const p = y * w + x;
+      out[p] = Math.min(out[p], out[p + 1] + 1, out[p + w] + 1, out[p + w + 1] + D, out[p + w - 1] + D);
+    }
+  return out;
+}
+
+/** Normals averaged over the neighbourhood: small dents must not decide which photo is used */
+function calmNormals(nor: Float32Array, tri: Uint32Array, rounds: number): Float32Array {
+  let from = nor.slice();
+  let to = new Float32Array(nor.length);
+  for (let it = 0; it < rounds; it++) {
+    to.set(from);
+    for (let t = 0; t < tri.length; t += 3)
+      for (let c = 0; c < 3; c++) {
+        const a = tri[t] * 3 + c;
+        const b = tri[t + 1] * 3 + c;
+        const d = tri[t + 2] * 3 + c;
+        const sum = from[a] + from[b] + from[d];
+        to[a] += sum;
+        to[b] += sum;
+        to[d] += sum;
+      }
+    for (let i = 0; i < to.length; i += 3) {
+      const l = Math.hypot(to[i], to[i + 1], to[i + 2]) || 1;
+      to[i] /= l;
+      to[i + 1] /= l;
+      to[i + 2] /= l;
+    }
+    [from, to] = [to, from];
+  }
+  return from;
+}
+
+/** Cost of drawing a triangle from a photo that does not show it */
+const UNSEEN = 20;
+
+/**
+ * Picks one photo per triangle so that good photos win AND patches stay large. Solved from coarse to
+ * fine: neighbouring triangles are paired up again and again, whole clumps choose first, then their
+ * parts may still change their mind. `seam` is how visible a border between two photos would be.
+ */
+function choosePhotos(
+  cost: Float32Array,
+  nViews: number,
+  adj: Int32Array,
+  stick: number,
+  seam: (t: number, e: number, k: number, l: number) => number
+): Int16Array {
+  const nt = adj.length / 3;
+  interface Level {
+    n: number;
+    cost: Float32Array;
+    /** Neighbours of clump i: at[i]..at[i+1] in `to`, with the length of the shared border */
+    at: Int32Array;
+    to: Int32Array;
+    len: Float32Array;
+    up?: Int32Array;
+  }
+  const at0 = new Int32Array(nt + 1);
+  for (let t = 0; t < nt; t++) at0[t + 1] = t * 3 + 3;
+  const levels: Level[] = [{ n: nt, cost, at: at0, to: adj, len: new Float32Array(nt * 3).fill(1) }];
+  while (levels.length < 9 && levels[levels.length - 1].n > 400) {
+    const L = levels[levels.length - 1];
+    const up = new Int32Array(L.n).fill(-1);
+    let n = 0;
+    for (let i = 0; i < L.n; i++) {
+      if (up[i] >= 0) continue;
+      let mate = -1;
+      let most = 0;
+      for (let q = L.at[i]; q < L.at[i + 1]; q++)
+        if (L.to[q] >= 0 && L.to[q] !== i && up[L.to[q]] < 0 && L.len[q] > most) {
+          most = L.len[q];
+          mate = L.to[q];
+        }
+      up[i] = n;
+      if (mate >= 0) up[mate] = n;
+      n++;
+    }
+    if (n > L.n * 0.9) break;
+    const sum = new Float32Array(n * nViews);
+    const members: number[][] = Array.from({ length: n }, () => []);
+    for (let i = 0; i < L.n; i++) {
+      members[up[i]].push(i);
+      for (let k = 0; k < nViews; k++) sum[up[i] * nViews + k] += L.cost[i * nViews + k];
+    }
+    const at = new Int32Array(n + 1);
+    const to: number[] = [];
+    const len: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const start = to.length;
+      for (const m of members[i])
+        for (let q = L.at[m]; q < L.at[m + 1]; q++) {
+          if (L.to[q] < 0 || up[L.to[q]] === i) continue;
+          const j = up[L.to[q]];
+          let s = start;
+          while (s < to.length && to[s] !== j) s++;
+          if (s === to.length) {
+            to.push(j);
+            len.push(0);
+          }
+          len[s] += L.len[q];
+        }
+      at[i + 1] = to.length;
+    }
+    L.up = up;
+    levels.push({ n, cost: sum, at, to: Int32Array.from(to), len: Float32Array.from(len) });
+  }
+
+  let label = new Int16Array(0);
+  for (let lv = levels.length - 1; lv >= 0; lv--) {
+    const L = levels[lv];
+    const own = new Int16Array(L.n);
+    for (let i = 0; i < L.n; i++) {
+      if (L.up) own[i] = label[L.up[i]];
+      else
+        for (let k = 1; k < nViews; k++) if (L.cost[i * nViews + k] < L.cost[i * nViews + own[i]]) own[i] = k;
+    }
+    label = own;
+    for (let it = 0; it < 12; it++) {
+      let moved = 0;
+      for (let s = 0; s < L.n; s++) {
+        const i = it % 2 ? L.n - 1 - s : s;
+        let best = label[i];
+        let least = Infinity;
+        for (let k = 0; k < nViews; k++) {
+          let en = L.cost[i * nViews + k] + (k === label[i] ? -1e-4 : 0);
+          for (let q = L.at[i]; q < L.at[i + 1] && en < least; q++) {
+            const l = L.to[q] < 0 ? k : label[L.to[q]];
+            if (l !== k) en += stick * (lv ? 0.7 * L.len[q] : seam(i, q - L.at[i], k, l));
+          }
+          if (en < least) {
+            least = en;
+            best = k;
+          }
+        }
+        if (best !== label[i]) {
+          label[i] = best;
+          moved++;
+        }
+      }
+      if (moved < L.n * 0.001) break;
+    }
+  }
+  return label;
+}
+
 const empty = (): CombinedBuiltGeometryData => ({
   width: 0,
   height: 0,
@@ -1803,8 +2015,14 @@ export function fuseSurface(
   const vu = new Float32Array(nv * nViews);
   const vv = new Float32Array(nv * nViews);
   const vw = new Float32Array(nv * nViews);
+  const calm = calmNormals(nor, tri, 6);
+  const scratch = new Float32Array(nv * 3);
   for (let k = 0; k < nViews; k++) {
     const { r, cam, w, h, dist, conf, tanX, tanY } = views[k];
+    const skin = surfaceDistance(views[k], pos, tri, scratch);
+    // Right at an outline a photo slightly out of place shows what is behind, so stay away from it
+    const reach = 0.016 * Math.max(w, h);
+    const inside = outlineDistance(w, h, [skin, dist], reach, 4 * voxel);
     for (let i = 0; i < nv; i++) {
       if (mesh.ghost[i] === CAP) continue;
       const x = pos[i * 3] - cam.x;
@@ -1818,11 +2036,14 @@ export function fuseSurface(
       vv[k * nv + i] = t;
       if (u < 1 || t < 1 || u > w - 2 || t > h - 2) continue;
       const p = Math.round(t) * w + Math.round(u);
-      if (conf[p] <= 0 || Math.abs(dist[p] - cz) > Math.max(0.028 * cz, 2.5 * voxel)) continue;
       const len = Math.hypot(x, y, z);
-      const cos = -(nor[i * 3] * x + nor[i * 3 + 1] * y + nor[i * 3 + 2] * z) / len;
+      const cos = -(calm[i * 3] * x + calm[i * 3 + 1] * y + calm[i * 3 + 2] * z) / len;
       if (cos < 0.08) continue;
-      vw[k * nv + i] = (cos * cos * Math.min(1, conf[p] * 1.6)) / (cz * cz);
+      if (skin[p] > 0 && cz - skin[p] > Math.max(0.01 * cz, 2 * voxel) / Math.max(0.35, cos)) continue;
+      const apart = Math.abs(dist[p] - cz) / Math.max(0.028 * cz, 2.5 * voxel);
+      const sure = conf[p] > 0 && apart < 1 ? Math.min(1, conf[p] * 1.6) : apart < 2 ? 0.02 : 0;
+      const safe = Math.min(1, inside[p] / reach);
+      vw[k * nv + i] = (cos * cos * sure * (0.01 + safe * safe)) / (cz * cz);
     }
   }
 
@@ -1836,68 +2057,206 @@ export function fuseSurface(
     return (img[p] * (1 - fx) + img[p + 3] * fx) * (1 - fy) + (img[q] * (1 - fx) + img[q + 3] * fx) * fy;
   };
 
+  // Color of every vertex in every photo, a little softened so noise and small shifts cancel
+  const tone = new Uint8Array(nv * nViews * 3);
+  for (let k = 0; k < nViews; k++) {
+    const { rgb, w, h } = views[k];
+    for (let i = 0; i < nv; i++) {
+      const q = k * nv + i;
+      if (!(vw[q] > 0)) continue;
+      const x = Math.max(2, Math.min(w - 3, Math.round(vu[q])));
+      const y = Math.max(2, Math.min(h - 3, Math.round(vv[q])));
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) sum += rgb[((y + b) * w + x + a) * 3 + c];
+        tone[q * 3 + c] = sum / 25;
+      }
+    }
+  }
+
   // Level exposure / white balance between photos, using surface seen by several of them
   if (nViews > 1) {
     const step = Math.max(1, Math.floor(nv / 12000));
-    for (let it = 0; it < 12; it++) {
+    const own = new Float64Array(3 * nViews);
+    const trust = new Float64Array(nViews);
+    for (let it = 0; it < 20; it++) {
       const num = new Float64Array(nViews * 3);
       const den = new Float64Array(nViews);
       for (let i = 0; i < nv; i += step) {
-        const m = [0, 0, 0];
-        let ws = 0;
         let seen = 0;
         for (let k = 0; k < nViews; k++) {
-          const wt = vw[k * nv + i];
-          if (wt <= 0) continue;
+          const q = k * nv + i;
+          trust[k] = vw[q];
+          if (!(vw[q] > 0)) continue;
           seen++;
-          ws += wt;
-          for (let c = 0; c < 3; c++)
-            m[c] += wt * Math.log(sample(views[k].low, views[k].w, vu[k * nv + i], vv[k * nv + i], c) + 6) + wt * Math.log(views[k].gain[c]);
+          for (let c = 0; c < 3; c++) own[k * 3 + c] = Math.log(tone[q * 3 + c] + 6) + Math.log(views[k].gain[c]);
         }
         if (seen < 2) continue;
+        // A photo showing something else here (a shine, the background) must not drag the rest along
+        const m = [0, 0, 0];
+        for (let again = 0; again < 3; again++) {
+          let ws = 0;
+          m.fill(0);
+          const use = (k: number) => trust[k];
+          for (let k = 0; k < nViews; k++) {
+            if (!(vw[k * nv + i] > 0)) continue;
+            ws += use(k);
+            for (let c = 0; c < 3; c++) m[c] += use(k) * own[k * 3 + c];
+          }
+          for (let c = 0; c < 3; c++) m[c] /= ws;
+          for (let k = 0; k < nViews; k++) {
+            if (!(vw[k * nv + i] > 0)) continue;
+            const off = Math.hypot(own[k * 3] - m[0], own[k * 3 + 1] - m[1], own[k * 3 + 2] - m[2]);
+            trust[k] = vw[k * nv + i] / (1 + (off / 0.12) ** 2);
+          }
+        }
         for (let k = 0; k < nViews; k++) {
-          const wt = vw[k * nv + i];
-          if (wt <= 0) continue;
-          den[k] += wt;
-          for (let c = 0; c < 3; c++)
-            num[k * 3 + c] +=
-              wt * (m[c] / ws - Math.log(sample(views[k].low, views[k].w, vu[k * nv + i], vv[k * nv + i], c) + 6));
+          if (!(vw[k * nv + i] > 0)) continue;
+          den[k] += trust[k];
+          for (let c = 0; c < 3; c++) num[k * 3 + c] += trust[k] * (m[c] - own[k * 3 + c]);
         }
       }
       for (let c = 0; c < 3; c++) {
-        const lg = views.map((v, k) => (den[k] > 0 ? num[k * 3 + c] / den[k] : Math.log(v.gain[c])));
+        const lg = views.map((v, k) => Math.log(v.gain[c]) + (den[k] > 0 ? num[k * 3 + c] / den[k] : 0));
         const mean = lg.reduce((a, b) => a + b, 0) / nViews;
         views.forEach((v, k) => (v.gain[c] = Math.exp(Math.max(-0.8, Math.min(0.8, lg[k] - mean)))));
       }
     }
   }
 
-  // Blended color per vertex: full detail (exports, fallback) and low-pass (seam leveling target)
+  // Photos that disagree with what most others show at a spot lose their say there
+  {
+    const d2 = new Float64Array(nViews);
+    const bright = new Float64Array(nViews);
+    for (let i = 0; i < nv; i++) {
+      const m = [0, 0, 0];
+      d2.fill(0);
+      let seen = 0;
+      // Start from the middle brightness: shine is brighter and a shadow darker than most photos show
+      let n0 = 0;
+      for (let k = 0; k < nViews; k++) {
+        const q = k * nv + i;
+        if (!(vw[q] > 0)) continue;
+        bright[n0] = views[k].gain[1] * tone[q * 3 + 1];
+        n0++;
+      }
+      if (n0 >= 3) {
+        const mid = percentile(Array.from(bright.subarray(0, n0)), 0.5);
+        for (let k = 0; k < nViews; k++) {
+          const q = k * nv + i;
+          if (vw[q] > 0) d2[k] = 3 * (views[k].gain[1] * tone[q * 3 + 1] - mid) ** 2;
+        }
+      }
+      for (let again = 0; again < 4; again++) {
+        let ws = 0;
+        const n = [0, 0, 0];
+        for (let k = 0; k < nViews; k++) {
+          const q = k * nv + i;
+          if (!(vw[q] > 0)) continue;
+          if (!again) seen++;
+          // The square root lets many fair photos outvote a single very good one
+          const wt = Math.sqrt(vw[q]) / (1 + d2[k] / 400);
+          ws += wt;
+          for (let c = 0; c < 3; c++) n[c] += wt * views[k].gain[c] * tone[q * 3 + c];
+        }
+        if (seen < 3) break;
+        for (let c = 0; c < 3; c++) m[c] = n[c] / ws;
+        for (let k = 0; k < nViews; k++) {
+          const q = k * nv + i;
+          if (!(vw[q] > 0)) continue;
+          d2[k] = 0;
+          for (let c = 0; c < 3; c++) d2[k] += (views[k].gain[c] * tone[q * 3 + c] - m[c]) ** 2;
+        }
+      }
+      if (seen < 3) continue;
+      for (let k = 0; k < nViews; k++) vw[k * nv + i] /= 1 + (d2[k] / 900) ** 2;
+      // Shine only ever adds light, so the true color is nearer the darker photos; a shadow is rarer and
+      // only somewhat darker, so it is dropped more gently
+      let best = 0;
+      for (let k = 0; k < nViews; k++) best = Math.max(best, vw[k * nv + i]);
+      n0 = 0;
+      for (let k = 0; k < nViews; k++) {
+        const q = k * nv + i;
+        if (vw[q] > best * 0.05) bright[n0++] = views[k].gain[1] * tone[q * 3 + 1];
+      }
+      if (n0 < 3) continue;
+      const usual = percentile(Array.from(bright.subarray(0, n0)), 0.35);
+      for (let k = 0; k < nViews; k++) {
+        const q = k * nv + i;
+        if (!(vw[q] > 0)) continue;
+        const off = (views[k].gain[1] * tone[q * 3 + 1] - usual) / (usual + 25);
+        vw[q] /= 1 + (off / (off > 0 ? 0.07 : 0.18)) ** 2;
+      }
+    }
+  }
+
+  // Sharpness of each photo, judged on the same spots as the others: how much fine contrast it keeps
+  const crisp = new Float32Array(nViews).fill(1);
+  {
+    const step = Math.max(1, Math.floor(nv / 30000));
+    const ls = new Float64Array(nViews);
+    const le = new Float64Array(nViews);
+    const contrast = new Float64Array(nViews);
+    for (let k = 0; k < nViews; k++) crisp[k] = 0;
+    for (let it = 0; it < 8; it++) {
+      ls.fill(0);
+      le.fill(0);
+      for (let i = 0; i < nv; i += step) {
+        let ws = 0;
+        let m = 0;
+        for (let k = 0; k < nViews; k++) {
+          const q = k * nv + i;
+          contrast[k] = -1;
+          if (!(vw[q] > 0)) continue;
+          const { rgb, w, gain } = views[k];
+          const p = (Math.round(vv[q]) * w + Math.round(vu[q])) * 3 + 1;
+          if (p < w * 6 || p > rgb.length - w * 6) continue;
+          let e = 0;
+          for (let b = -1; b <= 1; b++)
+            for (let a = -1; a <= 1; a++) {
+              const o = p + (b * w + a) * 3;
+              e += (rgb[o + 3] - rgb[o - 3]) ** 2 + (rgb[o + w * 3] - rgb[o - w * 3]) ** 2;
+            }
+          contrast[k] = Math.log(Math.sqrt(e / 18) * gain[1] + 2) - crisp[k];
+          ws += vw[q];
+          m += vw[q] * contrast[k];
+        }
+        if (!(ws > 0)) continue;
+        m /= ws;
+        // Plain areas say nothing about sharpness
+        const telling = Math.max(0, Math.exp(m) - 6);
+        for (let k = 0; k < nViews; k++) {
+          if (contrast[k] === -1) continue;
+          const wt = (vw[k * nv + i] / ws) * telling;
+          ls[k] += wt * (contrast[k] - m);
+          le[k] += wt;
+        }
+      }
+      for (let k = 0; k < nViews; k++) if (le[k] > 0) crisp[k] += ls[k] / le[k];
+    }
+    if ((globalThis as any).__dbg) console.log('crisp', [...crisp].map((v) => v.toFixed(2)).join(' '));
+    const top = percentile([...crisp], 0.9);
+    for (let k = 0; k < nViews; k++) crisp[k] = Math.exp(3 * Math.min(0, crisp[k] - top));
+    for (let k = 0; k < nViews; k++) for (let i = k * nv; i < (k + 1) * nv; i++) vw[i] *= crisp[k];
+  }
+
+  // Blended color per vertex (exports, fallback)
   const base = new Float32Array(nv * 3);
-  const lowT = new Float32Array(nv * 3);
   const has = new Uint8Array(nv);
   for (let i = 0; i < nv; i++) {
     let ws = 0;
     let best = 0;
     for (let k = 0; k < nViews; k++) best = Math.max(best, vw[k * nv + i]);
     if (best > 0) {
-      let ls = 0;
       for (let k = 0; k < nViews; k++) {
         const wt = vw[k * nv + i];
         if (wt <= 0) continue;
         const sharp = (wt / best) ** 4;
         ws += sharp;
-        ls += wt;
         const v = views[k];
-        for (let c = 0; c < 3; c++) {
-          base[i * 3 + c] += sharp * v.gain[c] * sample(v.rgb, v.w, vu[k * nv + i], vv[k * nv + i], c);
-          lowT[i * 3 + c] += wt * v.gain[c] * sample(v.low, v.w, vu[k * nv + i], vv[k * nv + i], c);
-        }
+        for (let c = 0; c < 3; c++) base[i * 3 + c] += sharp * v.gain[c] * sample(v.rgb, v.w, vu[k * nv + i], vv[k * nv + i], c);
       }
-      for (let c = 0; c < 3; c++) {
-        base[i * 3 + c] /= ws;
-        lowT[i * 3 + c] /= ls;
-      }
+      for (let c = 0; c < 3; c++) base[i * 3 + c] /= ws;
       has[i] = 1;
       continue;
     }
@@ -1931,10 +2290,10 @@ export function fuseSurface(
       for (let e = 0; e < 3; e++) if (has[tri[t + e]] === 1) for (let c = 0; c < 3; c++) near[c].push(base[tri[t + e] * 3 + c]);
     }
     if (near[0].length > 0) {
-      const tone = near.map((v) => percentile(v, 0.5) * 0.85);
+      const calmTone = near.map((v) => percentile(v, 0.5) * 0.85);
       for (let i = 0; i < nv; i++)
         if (mesh.ghost[i] === CAP) {
-          for (let c = 0; c < 3; c++) base[i * 3 + c] = tone[c];
+          for (let c = 0; c < 3; c++) base[i * 3 + c] = calmTone[c];
           has[i] = 3;
         }
     }
@@ -1956,28 +2315,24 @@ export function fuseSurface(
     if (!changed) break;
   }
 
-  // One source photo per triangle, then smooth the labels into large patches
-  const label = new Int16Array(nt).fill(-1);
-  const cost = new Float32Array(nt * nViews).fill(1e3);
+  // One source photo per triangle, in large patches with borders where the photos agree
+  const cost = new Float32Array(nt * nViews).fill(UNSEEN);
+  const plain = new Uint8Array(nt);
   for (let t = 0; t < nt; t++) {
     const a = tri[t * 3];
     const b = tri[t * 3 + 1];
     const c = tri[t * 3 + 2];
     let best = 0;
+    for (let k = 0; k < nViews; k++) best = Math.max(best, Math.min(vw[k * nv + a], vw[k * nv + b], vw[k * nv + c]));
+    if (!(best > 0)) {
+      plain[t] = 1;
+      for (let k = 0; k < nViews; k++) cost[t * nViews + k] = 0;
+      continue;
+    }
     for (let k = 0; k < nViews; k++) {
       const s = Math.min(vw[k * nv + a], vw[k * nv + b], vw[k * nv + c]);
-      if (s <= 0) continue;
-      cost[t * nViews + k] = s;
-      if (s > best) {
-        best = s;
-        label[t] = k;
-      }
+      if (s > 0) cost[t * nViews + k] = Math.min(5, Math.log(best / s));
     }
-    if (best > 0)
-      for (let k = 0; k < nViews; k++) {
-        const q = t * nViews + k;
-        if (cost[q] < 1e3) cost[q] = 1 - cost[q] / best;
-      }
   }
   const adj = new Int32Array(nt * 3).fill(-1);
   {
@@ -1995,40 +2350,17 @@ export function fuseSurface(
         }
       }
   }
-  // Votes come from a two-ring neighbourhood so patches grow past one-triangle noise
-  for (let it = 0; it < 30; it++) {
-    let moved = 0;
-    for (let s = 0; s < nt; s++) {
-      const t = it % 2 ? nt - 1 - s : s;
-      if (label[t] < 0) continue;
-      let bestK = label[t];
-      let bestE = Infinity;
-      for (let k = 0; k < nViews; k++) {
-        const d = cost[t * nViews + k];
-        if (d >= 1e3) continue;
-        let dis = 0;
-        for (let e = 0; e < 3; e++) {
-          const o = adj[t * 3 + e];
-          if (o < 0 || label[o] < 0) continue;
-          if (label[o] !== k) dis += 1;
-          for (let f = 0; f < 3; f++) {
-            const o2 = adj[o * 3 + f];
-            if (o2 >= 0 && o2 !== t && label[o2] >= 0 && label[o2] !== k) dis += 0.5;
-          }
-        }
-        const en = d * 0.6 + dis * 0.35;
-        if (en < bestE - 1e-6) {
-          bestE = en;
-          bestK = k;
-        }
-      }
-      if (bestK !== label[t]) {
-        label[t] = bestK;
-        moved++;
-      }
+  const label = choosePhotos(cost, nViews, adj, 1.2, (t, e, k, l) => {
+    let d = 0;
+    for (const i of [tri[t * 3 + e], tri[t * 3 + ((e + 1) % 3)]]) {
+      const p = k * nv + i;
+      const q = l * nv + i;
+      if (!(vw[p] > 0 && vw[q] > 0)) d += 40;
+      else for (let c = 0; c < 3; c++) d += Math.abs(tone[p * 3 + c] * views[k].gain[c] - tone[q * 3 + c] * views[l].gain[c]);
     }
-    if (moved < nt * 0.0005) break;
-  }
+    return 0.4 + Math.min(2, d / 60);
+  });
+  for (let t = 0; t < nt; t++) if (plain[t] || cost[t * nViews + label[t]] >= UNSEEN) label[t] = -1;
 
   // Emit: vertices are split per photo so each copy carries that photo's texture coordinate
   const order: number[][] = Array.from({ length: nViews + 1 }, () => []);
@@ -2065,6 +2397,59 @@ export function fuseSurface(
   const colors = new Float32Array(n * 3);
   const depthColors = new Float32Array(n * 3);
   const tint = new Float32Array(n * 4);
+  // Brightness correction per photo patch. On a border both photos are pulled to the same color; from there the
+  // correction fades into each patch, so no step is left and the detail of the photo stays untouched.
+  const shift = new Float32Array(n * 3);
+  {
+    const goal = new Float32Array(n * 3);
+    const fixed = new Uint8Array(n);
+    const copies = new Int32Array(nv);
+    for (let o = 0; o < n; o++) if (outK[o] < nViews) copies[outV[o]]++;
+    const sum = new Float32Array(nv * 3);
+    const ws = new Float32Array(nv);
+    const light = (q: number, c: number) => Math.log(srgbToLinear(tone[q * 3 + c] / 255) + 0.01);
+    for (let pass = 0; pass < 2; pass++)
+      for (let o = 0; o < n; o++) {
+        const i = outV[o];
+        const k = outK[o];
+        if (k >= nViews) continue;
+        const q = k * nv + i;
+        for (let c = 0; c < 3; c++) {
+          const level = 2.2 * Math.log(views[k].gain[c]);
+          if (!pass) {
+            goal[o * 3 + c] = shift[o * 3 + c] = level;
+            if (copies[i] > 1) sum[i * 3 + c] += vw[q] * (light(q, c) + level);
+          } else if (copies[i] > 1 && ws[i] > 0) {
+            fixed[o] = 1;
+            const want = sum[i * 3 + c] / ws[i] - light(q, c);
+            shift[o * 3 + c] = Math.max(level - 0.5, Math.min(level + 0.5, want));
+          }
+        }
+        if (!pass && copies[i] > 1) ws[i] += vw[q];
+      }
+    const acc = new Float32Array(n * 3);
+    const cnt = new Float32Array(n);
+    const pull = 0.03;
+    for (let it = 0; it < 60; it++) {
+      acc.fill(0);
+      cnt.fill(0);
+      for (let t = 0; t < indices.length; t += 3)
+        for (let e = 0; e < 3; e++) {
+          const a = indices[t + e];
+          const b = indices[t + ((e + 1) % 3)];
+          for (let c = 0; c < 3; c++) {
+            acc[a * 3 + c] += shift[b * 3 + c];
+            acc[b * 3 + c] += shift[a * 3 + c];
+          }
+          cnt[a]++;
+          cnt[b]++;
+        }
+      for (let o = 0; o < n; o++) {
+        if (fixed[o] || !cnt[o]) continue;
+        for (let c = 0; c < 3; c++) shift[o * 3 + c] = (acc[o * 3 + c] / cnt[o] + pull * goal[o * 3 + c]) / (1 + pull);
+      }
+    }
+  }
   const ref = views[0];
   const conv = linearColors ? srgbToLinear : (x: number) => x;
   for (let o = 0; o < n; o++) {
@@ -2084,13 +2469,18 @@ export function fuseSurface(
       const v = views[k];
       const u = vu[k * nv + i];
       const t = vv[k * nv + i];
-      uvs[o * 2] = u / (v.w - 1);
-      uvs[o * 2 + 1] = 1 - t / (v.h - 1);
-      for (let c = 0; c < 3; c++) {
-        const own = srgbToLinear((sample(v.low, v.w, u, t, c) + 2) / 257);
-        const want = srgbToLinear(Math.min(1, (lowT[i * 3 + c] + 2) / 257));
-        tint[o * 4 + c] = Math.max(0.4, Math.min(2.5, want / own));
+      // Texture coordinates point at texel centres: close-ups were cut corner to corner, full pictures shrunk by area
+      const f = frames[k];
+      const tw = f.hdWidth ?? v.w;
+      const th = f.hdHeight ?? v.h;
+      if (f.scanItem) {
+        uvs[o * 2] = ((u / (v.w - 1)) * (tw - 1) + 0.5) / tw;
+        uvs[o * 2 + 1] = 1 - ((t / (v.h - 1)) * (th - 1) + 0.5) / th;
+      } else {
+        uvs[o * 2] = (u + 0.5) / v.w;
+        uvs[o * 2 + 1] = 1 - (t + 0.5) / v.h;
       }
+      for (let c = 0; c < 3; c++) tint[o * 4 + c] = Math.max(0.3, Math.min(3, Math.exp(shift[o * 3 + c])));
       tint[o * 4 + 3] = 1;
     } else {
       tint[o * 4] = tint[o * 4 + 1] = tint[o * 4 + 2] = 1;

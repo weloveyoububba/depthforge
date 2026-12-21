@@ -226,21 +226,7 @@ export async function measureViews(m: MeasureRequest, onStage: (text: string) =>
       for (const [reach, stride] of [[1.2, 2], [0.5, 2]]) better = measureDepth(cams[a], w, h, hint, others, reach, stride) ?? better;
     }
     const { valid } = m.views[a];
-    // Right at an outline a pixel mixes the thing and what's behind it; views that see it head-on do better
-    const rim = new Uint8Array(w * h);
-    // Only for close-ups of one thing: in a room, other views rarely see behind each edge
-    if (valid)
-    for (let y = 2; y < h - 2; y++)
-      for (let x = 2; x < w - 2; x++) {
-        const i = y * w + x;
-        const k = better[i];
-        for (const d of [2, -2, 2 * w, -2 * w, 1, -1, w, -w])
-          if (Math.abs(better[i + d] - k) > k * 0.035) {
-            rim[i] = 1;
-            break;
-          }
-      }
-    out.push(better.map((s, i) => ((valid && !valid[i]) || rim[i] ? NOTHING : 1 / s)));
+    out.push(better.map((s, i) => (valid && !valid[i] ? NOTHING : 1 / s)));
   }
   return out;
 }
