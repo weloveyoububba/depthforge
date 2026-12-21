@@ -1,0 +1,4 @@
+<!doctype html><html><body><script src="hands/hands.js"></script><script>
+window.ready=(async()=>{const h=new Hands({locateFile:f=>'hands/'+f});h.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:0.5,minTrackingConfidence:0.5});
+let res=null;h.onResults(r=>{res=r});await h.initialize();window.H=h;window.run=async(src)=>{const im=new Image();im.src=src;await im.decode();res=null;await h.send({image:im});return (res&&res.multiHandLandmarks||[]).map((l,k)=>({pts:l.map(p=>[p.x,p.y,p.z]),hand:res.multiHandedness[k].label,score:res.multiHandedness[k].score}))};return true})();
+</script></body></html>
