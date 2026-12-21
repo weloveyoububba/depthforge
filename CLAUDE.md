@@ -3,7 +3,7 @@
 DepthForge 3D is a React 19 + TypeScript + Vite + three.js web app. It turns phone photos and live camera scans into 3D models, using on-device Depth Anything V2 (loaded at runtime from the jsDelivr CDN, `@huggingface/transformers`). It is live at https://weloveyoububba.github.io/depthforge/ and is mainly used on iPhone, added to the Home Screen.
 
 ## Rules (please follow)
-1. **Never push to `main`.** Every push to `main` publishes the live site through `.github/workflows/pages.yml`. Make a branch (`yourname-short-topic`), then open a pull request. The owner merges it.
+1. **Collaborators: never push to `main`.** Every push to `main` publishes the live site through `.github/workflows/pages.yml`. Make a branch (`yourname-short-topic`), then open a pull request. The owner merges it. (Only the owner's own Claude publishes straight to `main`, with the owner's say-so.)
 2. **Pull the latest `main` before starting**, and rebase or merge `main` into your branch before opening the PR.
 3. **Claim work in GitHub Issues** before starting, so two people don't build the same thing. Keep each PR to one topic.
 4. **Do not commit private media.** Never commit photos, videos or screenshots of the owner's things or home (`public/assets/aistudio/` is git-ignored for that reason), and never commit API keys or `.env` files.
