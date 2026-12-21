@@ -85,15 +85,24 @@ export function matchFloor(plain: Outline[], cameras: SideCamera[], ground: numb
   const reach = level === 0 ? 14 : level === 1 ? 9 : 5;
   const out: FloorPair[] = [];
   const step = Math.max(5, Math.round(N / 20));
+  // Unknown spots as zeros, so the search below needs no branches: known (0/1) and light × known
+  const has = sheets.map((s) => Float32Array.from(s.known));
+  const lit = sheets.map((s) => s.light.map((v, i) => (s.known[i] ? v : 0)));
+  const W = 2 * reach + 1;
+  const all = (2 * R + 1) ** 2;
+  const M = N + 1;
+  // Running totals over the whole sheet, one set per shift: any patch's sums are then four look-ups
+  const sums = Array.from({ length: 6 }, () => new Float64Array(M * M));
   for (let a = 0; a < n; a++)
     for (let b = a + 1; b < n; b++) {
       if (!pair(a, b)) continue;
       const A = sheets[a];
-      const B = sheets[b];
       const spots: number[] = [];
+      // The patches in a that have something to match
+      const cxs: number[] = [];
+      const cys: number[] = [];
       for (let cy = R + 1; cy < N - R - 1; cy += step)
         for (let cx = R + 1; cx < N - R - 1; cx += step) {
-          // The patch in a
           let count = 0;
           let mean = 0;
           let power = 0;
@@ -105,48 +114,71 @@ export function matchFloor(plain: Outline[], cameras: SideCamera[], ground: numb
               mean += A.light[i];
               power += A.light[i] * A.light[i];
             }
-          const all = (2 * R + 1) ** 2;
           if (count < all * 0.6) continue;
           mean /= count;
           if (power / count - mean * mean < 4e-5) continue;
-          const W = 2 * reach + 1;
-          const score = new Float32Array(W * W).fill(-1);
-          const look = (dx: number, dy: number): number => {
-            let m = 0, sa = 0, sb = 0, aa = 0, bb = 0, ab = 0;
-            for (let y = -R; y <= R; y++) {
-              const yb = cy + y + dy;
-              if (yb < 0 || yb >= N) continue;
-              for (let x = -R; x <= R; x++) {
-                const xb = cx + x + dx;
-                if (xb < 0 || xb >= N) continue;
-                const i = (cy + y) * N + cx + x;
+          cxs.push(cx);
+          cys.push(cy);
+        }
+      const P = cxs.length;
+      if (!P) continue;
+      const scores = new Float32Array(P * W * W).fill(-1);
+      const hA = has[a], lA = lit[a], hB = has[b], lB = lit[b];
+      const [sm, sa, sb, saa, sbb, sab] = sums;
+      for (let dy = -reach; dy <= reach; dy++)
+        for (let dx = -reach; dx <= reach; dx++) {
+          for (let y = 0; y < N; y++) {
+            const yb = y + dy;
+            const row = (y + 1) * M;
+            const up = y * M;
+            let rm = 0, ra = 0, rb = 0, raa = 0, rbb = 0, rab = 0;
+            sm[row] = sa[row] = sb[row] = saa[row] = sbb[row] = sab[row] = 0;
+            for (let x = 0; x < N; x++) {
+              const xb = x + dx;
+              if (yb >= 0 && yb < N && xb >= 0 && xb < N) {
+                const i = y * N + x;
                 const j = yb * N + xb;
-                if (!(A.known[i] & B.known[j])) continue;
-                const p = A.light[i], q = B.light[j];
-                m++;
-                sa += p;
-                sb += q;
-                aa += p * p;
-                bb += q * q;
-                ab += p * q;
+                const kb = hB[j], ka = hA[i];
+                const p = lA[i] * kb, q = lB[j] * ka;
+                rm += ka * kb;
+                ra += p;
+                rb += q;
+                raa += p * p;
+                rbb += q * q;
+                rab += p * q;
               }
+              const o = row + x + 1;
+              sm[o] = sm[up + x + 1] + rm;
+              sa[o] = sa[up + x + 1] + ra;
+              sb[o] = sb[up + x + 1] + rb;
+              saa[o] = saa[up + x + 1] + raa;
+              sbb[o] = sbb[up + x + 1] + rbb;
+              sab[o] = sab[up + x + 1] + rab;
             }
-            if (m < all * 0.55) return -1;
-            const va = aa - (sa * sa) / m;
-            const vb = bb - (sb * sb) / m;
-            if (vb / m < 2e-5 || va / m < 2e-5) return -1;
-            return (ab - (sa * sb) / m) / Math.sqrt(va * vb);
-          };
+          }
+          const q = (dy + reach) * W + dx + reach;
+          for (let t = 0; t < P; t++) {
+            const x0 = cxs[t] - R, x1 = cxs[t] + R + 1, y0 = cys[t] - R, y1 = cys[t] + R + 1;
+            const box = (s: Float64Array) => s[y1 * M + x1] - s[y0 * M + x1] - s[y1 * M + x0] + s[y0 * M + x0];
+            const m = box(sm);
+            if (m < all * 0.55 - 1e-6) continue;
+            const SA = box(sa), SB = box(sb);
+            const va = box(saa) - (SA * SA) / m;
+            const vb = box(sbb) - (SB * SB) / m;
+            if (vb / m < 2e-5 || va / m < 2e-5) continue;
+            scores[t * W * W + q] = (box(sab) - (SA * SB) / m) / Math.sqrt(va * vb);
+          }
+        }
+      for (let t = 0; t < P; t++) {
+        const cx = cxs[t];
+        const cy = cys[t];
+        const score = scores.subarray(t * W * W, (t + 1) * W * W);
           let best = -1;
           let at = 0;
-          for (let dy = -reach; dy <= reach; dy++)
-            for (let dx = -reach; dx <= reach; dx++) {
-              const q = (dy + reach) * W + dx + reach;
-              score[q] = look(dx, dy);
-              if (score[q] > best) {
-                best = score[q];
-                at = q;
-              }
+          for (let q = 0; q < W * W; q++)
+            if (score[q] > best) {
+              best = score[q];
+              at = q;
             }
           const px = at % W;
           const py = (at / W) | 0;

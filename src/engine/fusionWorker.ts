@@ -6,7 +6,7 @@ import { gradeFusion, solveScanViews } from './scanSolver';
 import { buildPhotoObject } from './objectFromPhoto';
 import { buildFromSpots } from './photoSides';
 import { fuseSurface } from './surfaceFusion';
-import { measureViews, trackAndPlan } from './scanMeasure';
+import { measureFirst, measureSecond, measureViews, trackAndPlan } from './scanMeasure';
 
 /** Runs the heavy 3D work off the page so the screen keeps responding and progress keeps moving. */
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -32,6 +32,11 @@ scope.onmessage = async (event: MessageEvent<any>) => {
       scope.postMessage({ type: 'done', value: await trackAndPlan(m.request, async (text) => (stage(text), true)) });
     } else if (m.type === 'measureScan') {
       scope.postMessage({ type: 'done', value: await measureViews(m.request, async (text) => (stage(text), true)) });
+    } else if (m.type === 'measurePart') {
+      // One share of the views, so several workers can measure at once
+      const tick = async (a: number) => (scope.postMessage({ type: 'stage', text: 'view', done: a }), true);
+      const value = m.found ? await measureSecond(m.request, m.found, m.only, tick) : await measureFirst(m.request, m.only, tick);
+      scope.postMessage({ type: 'done', value });
     } else if (m.type === 'alignPhotos') {
       const r = alignPhotoSetForFusion(m.frames, m.depthScale, (done, total, detail) =>
         scope.postMessage({ type: 'stage', text: detail, done, total })

@@ -81,8 +81,41 @@ export async function solveScanInBackground(
 /** Runs in the background only: on the page it would freeze the phone for a minute */
 export const trackScanInBackground = (request: TrackRequest, onStage: (text: string) => void): Promise<TrackAnswer | null> =>
   runInWorker({ type: 'trackScan', request }, onStage);
-export const measureScanInBackground = (request: MeasureRequest, onStage: (text: string) => void): Promise<(Float32Array | null)[]> =>
-  runInWorker({ type: 'measureScan', request }, onStage);
+/**
+ * Each view is measured on its own, so the views are shared out between a few workers that run at once on the
+ * phone's spare cores. Same results as one worker, in a fraction of the time. Falls back to one worker if the
+ * phone refuses (for instance when short of memory).
+ */
+export async function measureScanInBackground(request: MeasureRequest, onStage: (text: string) => void): Promise<(Float32Array | null)[]> {
+  const n = request.views.length;
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
+  const k = Math.max(1, Math.min(3, cores - 1, Math.ceil(n / 4)));
+  if (k < 2) return runInWorker({ type: 'measureScan', request }, onStage);
+  // Every k-th view to each worker, so slow and quick parts of the walk are spread evenly
+  const shares = Array.from({ length: k }, (_, s) => Array.from({ length: n }, (_, i) => i).filter((i) => i % k === s));
+  const round = async (label: string, found?: (Float32Array | null)[]): Promise<(Float32Array | null)[]> => {
+    let done = 0;
+    onStage(`${label}, view 1 of ${n}`);
+    const parts = await Promise.all(
+      shares.map((only) =>
+        runInWorker<(Float32Array | null)[]>({ type: 'measurePart', request, only, found }, (text) => {
+          if (text === 'view') onStage(`${label}, view ${Math.min(n, ++done)} of ${n}`);
+        })
+      )
+    );
+    const all: (Float32Array | null)[] = new Array(n).fill(null);
+    shares.forEach((only, s) => only.forEach((a, j) => (all[a] = parts[s][j] ?? null)));
+    if (parts.some((p, s) => p.length < shares[s].length)) throw new Error('measuring stopped partway');
+    return all;
+  };
+  try {
+    const found = await round('Measuring true distances');
+    return await round('Comparing views', found);
+  } catch (err) {
+    console.warn('Measuring in parallel failed, using one worker:', err);
+    return runInWorker({ type: 'measureScan', request }, onStage);
+  }
+}
 
 export async function alignPhotosInBackground(
   frames: DepthFrame[],

@@ -148,8 +148,8 @@ export function fitLine(d: ArrayLike<number>, g: ArrayLike<number>): [number, nu
   return a > 0 ? [a, b] : null;
 }
 
-/** Real distances for every view. Null for a view whose AI depth could not be tied to the scene. */
-export async function measureViews(m: MeasureRequest, onStage: (text: string) => Promise<boolean>): Promise<(Float32Array | null)[]> {
+/** The pictures as the matcher wants them: softened grey, with where and how each was taken */
+function preparePictures(m: MeasureRequest): { cams: PosedPicture[]; extra: PosedPicture[] } {
   const { w, h } = m;
   const cams = m.views.map((v) => {
     const gray = new Float32Array(w * h);
@@ -157,10 +157,23 @@ export async function measureViews(m: MeasureRequest, onStage: (text: string) =>
     return posed(soft(gray, w, h), v.position, v.quat, v.f);
   });
   const extra = m.helpers.map((v) => posed(soft(Float32Array.from(v.gray), w, h), v.position, v.quat, v.f));
+  return { cams, extra };
+}
+
+/**
+ * First round, for the views listed: the AI's depth tied to the solved points, then matched against all the
+ * other pictures. Each view is worked out on its own, so the views can be shared out between several workers.
+ */
+export async function measureFirst(
+  m: MeasureRequest,
+  only: number[],
+  onView: (a: number) => Promise<boolean>
+): Promise<(Float32Array | null)[]> {
+  const { w, h } = m;
+  const { cams, extra } = preparePictures(m);
   const found: (Float32Array | null)[] = [];
-  const out: (Float32Array | null)[] = [];
-  for (let a = 0; a < m.views.length; a++) {
-    if (!(await onStage(`Measuring true distances, view ${a + 1} of ${m.views.length}`))) return out;
+  for (const a of only) {
+    if (!(await onView(a))) return found;
     const v = m.views[a];
     const d: number[] = [];
     const g: number[] = [];
@@ -204,21 +217,34 @@ export async function measureViews(m: MeasureRequest, onStage: (text: string) =>
         inverse[y * w + x] = Math.max(0.04, s);
       }
     }
-    ((globalThis as any).__inv ??= []).push(inverse);
+    // Test rigs read the AI's own guess back
+    if ((globalThis as any).__inv) (globalThis as any).__inv[a] = inverse;
     const others = [...cams.filter((_, i) => i !== a), ...extra];
     // A wide search first, as the guess can be far out, then closer and closer
     let better: Float32Array = inverse;
     for (const [reach, stride] of [[3, 4], [1.2, 2], [0.5, 2]]) better = measureDepth(cams[a], w, h, better, others, reach, stride) ?? better;
     found.push(better);
   }
-  // A view that started from a poor guess stands out against its neighbours: start it again from theirs
-  for (let a = 0; a < found.length; a++) {
+  return found;
+}
+
+/** Second round, for the views listed: a view that started from a poor guess stands out against its neighbours, so start it again from theirs */
+export async function measureSecond(
+  m: MeasureRequest,
+  found: (Float32Array | null)[],
+  only: number[],
+  onView: (a: number) => Promise<boolean>
+): Promise<(Float32Array | null)[]> {
+  const { w, h } = m;
+  const { cams, extra } = preparePictures(m);
+  const out: (Float32Array | null)[] = [];
+  for (const a of only) {
     const own = found[a];
     if (!own) {
       out.push(null);
       continue;
     }
-    if (!(await onStage(`Comparing views, ${a + 1} of ${found.length}`))) return out;
+    if (!(await onView(a))) return out;
     let better = own;
     const hint = askNeighbours(cams, found, a, w, h, m.views);
     if (hint) {
@@ -229,6 +255,15 @@ export async function measureViews(m: MeasureRequest, onStage: (text: string) =>
     out.push(better.map((s, i) => (valid && !valid[i] ? NOTHING : 1 / s)));
   }
   return out;
+}
+
+/** Real distances for every view, one after another. Null for a view whose AI depth could not be tied to the scene. */
+export async function measureViews(m: MeasureRequest, onStage: (text: string) => Promise<boolean>): Promise<(Float32Array | null)[]> {
+  const all = m.views.map((_, i) => i);
+  const n = m.views.length;
+  const found = await measureFirst(m, all, (a) => onStage(`Measuring true distances, view ${a + 1} of ${n}`));
+  if (found.length < n) return [];
+  return measureSecond(m, found, all, (a) => onStage(`Comparing views, ${a + 1} of ${n}`));
 }
 
 function soft(g: Float32Array, w: number, h: number): Float32Array {
