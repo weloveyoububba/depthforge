@@ -14,6 +14,12 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-20 · Owner's Claude · v25
+- The depth model was already cached after the first download (transformers.js browser cache, `depthWorker.ts`); it is only fetched again after a failed load.
+- New: the service worker also keeps versioned jsDelivr files (AI library, ONNX runtime, later MediaPipe) in a `cdn-libraries` CacheFirst cache (`vite.config.ts`), for a faster start and offline use.
+- New: `navigator.storage.persist()` at startup (`main.tsx`), so the browser keeps the model instead of clearing it when space runs low.
+- Note: if you load another library from jsDelivr, pin a version (`pkg@x.y.z`) so it gets cached.
+
 ### 2026-12-20 · Owner's Claude · v24
 - 4/8-photo builder: shiny or mirror tops no longer grow black "flaps". If any photo clearly sees past a spot, that spot is cleared (`sideDepth.ts` → `joinSides().at`, CLEAR = 0.3).
 - Painting is stricter about spots hidden in a photo (`sidePaint.ts` → `seenBy`, 0.012 × size).
