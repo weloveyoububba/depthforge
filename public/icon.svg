@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#090B0F"/>
+  <rect x="24" y="24" width="464" height="464" rx="76" stroke="#1E293B" stroke-width="4"/>
+  <!-- Isometric 3D wireframe cube & depth layers -->
+  <polygon points="256,96 400,176 256,256 112,176" fill="#22D3EE" fill-opacity="0.16" stroke="#22D3EE" stroke-width="10" stroke-linejoin="round"/>
+  <polygon points="112,176 256,256 256,416 112,336" fill="#0E7490" fill-opacity="0.28" stroke="#22D3EE" stroke-width="10" stroke-linejoin="round"/>
+  <polygon points="400,176 256,256 256,416 400,336" fill="#164E63" fill-opacity="0.38" stroke="#67E8F9" stroke-width="10" stroke-linejoin="round"/>
+  <!-- Point cloud nodes -->
+  <circle cx="256" cy="96" r="14" fill="#F8FAFC"/>
+  <circle cx="400" cy="176" r="12" fill="#22D3EE"/>
+  <circle cx="112" cy="176" r="12" fill="#22D3EE"/>
+  <circle cx="256" cy="256" r="15" fill="#F8FAFC"/>
+  <circle cx="256" cy="416" r="12" fill="#67E8F9"/>
+  <circle cx="112" cy="336" r="10" fill="#06B6D4"/>
+  <circle cx="400" cy="336" r="10" fill="#06B6D4"/>
+  <circle cx="256" cy="176" r="9" fill="#A5F3FC"/>
+</svg>

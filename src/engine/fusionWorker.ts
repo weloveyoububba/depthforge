@@ -1,0 +1,62 @@
+/// <reference lib="webworker" />
+import * as THREE from 'three';
+import type { DepthFrame } from '../types/studio';
+import { alignPhotoSetForFusion } from './sceneFusion';
+import { gradeFusion, solveScanViews } from './scanSolver';
+import { buildPhotoObject } from './objectFromPhoto';
+import { buildFromSpots } from './photoSides';
+import { fuseSurface } from './surfaceFusion';
+import { measureViews, trackAndPlan } from './scanMeasure';
+
+/** Runs the heavy 3D work off the page so the screen keeps responding and progress keeps moving. */
+const scope = self as unknown as DedicatedWorkerGlobalScope;
+type Tagged = DepthFrame & { tag: number };
+
+const slim = (frames: DepthFrame[]) =>
+  frames.map((f) => ({ tag: (f as Tagged).tag, capturePose: f.capturePose, solvedPoints: f.solvedPoints }));
+
+scope.onmessage = async (event: MessageEvent<any>) => {
+  const m = event.data;
+  const stage = (text: string) => scope.postMessage({ type: 'stage', text });
+  try {
+    if (m.type === 'solveScan') {
+      const quats = (m.quats as (number[] | null)[]).map((q) => (q ? new THREE.Quaternion(q[0], q[1], q[2], q[3]) : null));
+      const r = await solveScanViews(m.frames, quats, m.depthScale, async (text) => {
+        stage(text);
+        return true;
+      }, m.between ?? []);
+      if (!r) throw new Error('cancelled');
+      const { frames, ...rest } = r;
+      scope.postMessage({ type: 'done', value: { ...rest, views: slim(frames) } });
+    } else if (m.type === 'trackScan') {
+      scope.postMessage({ type: 'done', value: await trackAndPlan(m.request, async (text) => (stage(text), true)) });
+    } else if (m.type === 'measureScan') {
+      scope.postMessage({ type: 'done', value: await measureViews(m.request, async (text) => (stage(text), true)) });
+    } else if (m.type === 'alignPhotos') {
+      const r = alignPhotoSetForFusion(m.frames, m.depthScale, (done, total, detail) =>
+        scope.postMessage({ type: 'stage', text: detail, done, total })
+      );
+      const grade = gradeFusion(r.alignedFrames, r.photogrammetry, m.depthScale);
+      scope.postMessage({
+        type: 'done',
+        value: { views: slim(r.alignedFrames), skippedCount: r.skippedCount, photogrammetry: r.photogrammetry, grade },
+      });
+    } else if (m.type === 'photoObject') {
+      scope.postMessage({ type: 'done', value: buildPhotoObject(m.input) });
+    } else if (m.type === 'sides') {
+      const made = buildFromSpots(m.views, stage, m.size, m.light);
+      // Hand the arrays over instead of copying them: phones have little room to spare
+      const move = made ? Object.values(made.geometry).flatMap((a) => (ArrayBuffer.isView(a) ? [a.buffer as ArrayBuffer] : [])) : [];
+      scope.postMessage({ type: 'done', value: made }, [...new Set(move)]);
+    } else if (m.type === 'mesh') {
+      const g = fuseSurface(m.frames, m.settings, true);
+      const move = [g.positions, g.normals, g.uvs, g.colors, g.depthColors, g.indices, g.textureTint]
+        .filter(Boolean)
+        .map((a) => a!.buffer as ArrayBuffer);
+      scope.postMessage({ type: 'done', value: g }, [...new Set(move)]);
+    }
+  } catch (err) {
+    scope.postMessage({ type: 'failed', message: err instanceof Error ? err.message : String(err) });
+  }
+};
+scope.postMessage({ type: 'ready' });

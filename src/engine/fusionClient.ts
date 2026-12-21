@@ -1,0 +1,166 @@
+import * as THREE from 'three';
+import type { DepthFrame } from '../types/studio';
+import { alignPhotoSetForFusion, type CombinedBuiltGeometryData, type PhotogrammetryReport } from './sceneFusion';
+import { buildPhotoObject, type PhotoObjectInput } from './objectFromPhoto';
+import type { MeasureRequest, TrackAnswer, TrackRequest } from './scanMeasure';
+import type { RealSize } from './realSize';
+import type { SideView } from './fourSides';
+import type { SidesBuild } from './photoSides';
+import { gradeFusion, solveScanViews, type FusionGrade, type ScanSolveResult } from './scanSolver';
+import { rememberFusedSurface, type FuseSettings } from './surfaceFusion';
+
+type Stage = (text: string, done?: number, total?: number) => void;
+
+/** The background process did start, so trying the same again on the page would only freeze it */
+class StoppedPartway extends Error {}
+
+function runInWorker<T>(request: Record<string, unknown>, onStage?: Stage, signal?: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new StoppedPartway('Stopped'));
+    let started = false;
+    const worker = new Worker(new URL('./fusionWorker.ts', import.meta.url), { type: 'module' });
+    const finish = (act: () => void) => {
+      worker.terminate();
+      signal?.removeEventListener('abort', stop);
+      act();
+    };
+    const stop = () => finish(() => reject(new StoppedPartway('Stopped')));
+    signal?.addEventListener('abort', stop);
+    const fail = (text: string) => finish(() => reject(started ? new StoppedPartway(text) : new Error(text)));
+    worker.onerror = (e) => {
+      e.preventDefault?.();
+      fail(e.message || 'background 3D process stopped');
+    };
+    worker.onmessage = (event: MessageEvent<any>) => {
+      const m = event.data;
+      if (m.type === 'ready') {
+        started = true;
+      } else if (m.type === 'stage') onStage?.(m.text, m.done, m.total);
+      else if (m.type === 'done') finish(() => resolve(m.value));
+      else if (m.type === 'failed') fail(m.message);
+    };
+    worker.postMessage(request);
+  });
+}
+
+/** Photos themselves stay behind: the 3D math only needs the small color and depth grids. */
+const pack = (frames: DepthFrame[]) => frames.map((f, tag) => ({ ...f, tag, hdTextureUrl: undefined, photoObject: undefined }));
+
+interface View {
+  tag: number;
+  capturePose?: DepthFrame['capturePose'];
+  solvedPoints?: Float32Array;
+}
+const unpack = (views: View[], frames: DepthFrame[]): DepthFrame[] =>
+  views.map((v) => ({ ...frames[v.tag], capturePose: v.capturePose, solvedPoints: v.solvedPoints }));
+
+export async function solveScanInBackground(
+  frames: DepthFrame[],
+  quats: (THREE.Quaternion | null)[],
+  depthScale: number,
+  onStage: (text: string) => void,
+  between: DepthFrame[] = []
+): Promise<ScanSolveResult | null> {
+  try {
+    const r = await runInWorker<any>(
+      { type: 'solveScan', frames: pack(frames), quats: quats.map((q) => (q ? [q.x, q.y, q.z, q.w] : null)), depthScale, between: pack(between) },
+      onStage
+    );
+    const { views, ...rest } = r;
+    return { ...rest, frames: unpack(views, frames) };
+  } catch (err) {
+    console.warn('Background solve unavailable, running on the page:', err);
+    return solveScanViews(frames, quats, depthScale, async (text) => {
+      onStage(text);
+      await new Promise((r) => setTimeout(r, 30));
+      return true;
+    }, between);
+  }
+}
+
+/** Runs in the background only: on the page it would freeze the phone for a minute */
+export const trackScanInBackground = (request: TrackRequest, onStage: (text: string) => void): Promise<TrackAnswer | null> =>
+  runInWorker({ type: 'trackScan', request }, onStage);
+export const measureScanInBackground = (request: MeasureRequest, onStage: (text: string) => void): Promise<(Float32Array | null)[]> =>
+  runInWorker({ type: 'measureScan', request }, onStage);
+
+export async function alignPhotosInBackground(
+  frames: DepthFrame[],
+  depthScale: number,
+  onStage: Stage
+): Promise<{ alignedFrames: DepthFrame[]; photogrammetry: PhotogrammetryReport; grade: FusionGrade }> {
+  try {
+    const r = await runInWorker<any>({ type: 'alignPhotos', frames: pack(frames), depthScale }, onStage);
+    return { alignedFrames: unpack(r.views, frames), photogrammetry: r.photogrammetry, grade: r.grade };
+  } catch (err) {
+    console.warn('Background alignment unavailable, running on the page:', err);
+    const r = alignPhotoSetForFusion(frames, depthScale, (done, total, detail) => onStage(detail, done, total));
+    return { ...r, grade: gradeFusion(r.alignedFrames, r.photogrammetry, depthScale) };
+  }
+}
+
+/** Builds the merged surface ahead of time; the viewport then picks it up instantly. */
+export async function buildPhotoObjectInBackground(input: PhotoObjectInput): Promise<CombinedBuiltGeometryData | null> {
+  try {
+    return await runInWorker<CombinedBuiltGeometryData | null>({ type: 'photoObject', input });
+  } catch (err) {
+    console.warn('Background object build unavailable, running on the page:', err);
+    return buildPhotoObject(input);
+  }
+}
+
+const rest = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Builds an object from the photos around an item. Phones sometimes stop it halfway, mostly right at the start,
+ * when the AI's memory has not been handed back yet. So: wait a moment, and if it stops, try again lighter.
+ */
+export async function buildSidesInBackground(
+  views: SideView[],
+  onStage: (text: string) => void,
+  size?: RealSize,
+  signal?: AbortSignal
+): Promise<(SidesBuild & { lighter?: string }) | null> {
+  const main = views.flatMap((v, i) => (v.turn % 90 === 0 ? [i] : []));
+  const all = views.map((_, i) => i);
+  const tries = [
+    { use: all, light: false, wait: 700, say: '' },
+    { use: all, light: true, wait: 2500, say: 'It stopped early. Trying again with less detail' },
+    { use: main, light: true, wait: 4000, say: 'Once more, with only the four main photos' },
+  ];
+  const why: string[] = [];
+  for (const { use, light, wait, say } of tries) {
+    if (say) onStage(say);
+    await rest(wait);
+    let step = 'start';
+    try {
+      const made = await runInWorker<SidesBuild | null>(
+        { type: 'sides', views: use.map((i) => views[i]), size, light },
+        (text) => {
+          step = text;
+          onStage(text);
+        },
+        signal
+      );
+      return made && { ...made, used: made.used.map((i) => use[i]), lighter: light ? why[0] : undefined };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      console.warn(`Background photo build stopped (${light ? 'light' : 'full'}, ${use.length} photos):`, err);
+      why.push(`${err instanceof Error ? err.message : String(err)} at "${step}"`);
+    }
+  }
+  throw new Error(`Building stopped three times. Please send a screenshot of this, it tells what went wrong: ${[...new Set(why)].join('; ')}`);
+}
+
+export async function buildSurfaceInBackground(frames: DepthFrame[], settings: FuseSettings): Promise<Pick<CombinedBuiltGeometryData, 'item' | 'aroundDeg'> | undefined> {
+  if (frames.length < 2) return undefined;
+  try {
+    const plain = JSON.parse(JSON.stringify(settings)) as FuseSettings;
+    const geometry = await runInWorker<CombinedBuiltGeometryData>({ type: 'mesh', frames: pack(frames), settings: plain });
+    rememberFusedSurface(frames, plain, geometry);
+    return { item: geometry.item, aroundDeg: geometry.aroundDeg };
+  } catch (err) {
+    console.warn('Background surface build unavailable; the viewport will build it:', err);
+    return undefined;
+  }
+}

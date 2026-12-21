@@ -1,0 +1,346 @@
+import * as THREE from 'three';
+import { fitDisparityLattice } from './bundleAdjust';
+import { measureDepth, type PosedPicture } from './denseDepth';
+import { diffuseDepthMap, snapDepthToColorSilhouettes } from './depthEngine';
+import { BASE_LOOK_DIST, DEPTH_WARP_GRID_N } from './sceneFusion';
+import { planScan, type ScanPlan } from './scanPlan';
+import { trackScan } from './scanTrack';
+
+export interface TrackRequest {
+  w: number;
+  h: number;
+  grays: Uint8Array[];
+  quats: ([number, number, number, number] | null)[];
+  /** The AI's nearness for some of the pictures */
+  nears: [number, Float32Array][];
+  limits: { item: number; room: number; helpers: number };
+  tapped?: { x: number; y: number };
+  fov: number;
+}
+
+export interface TrackAnswer {
+  plan: ScanPlan;
+  positions: [number, number, number][];
+  quats: [number, number, number, number][];
+  placed: boolean[];
+  fovLongDeg: number;
+  medianPx: number;
+  points: number;
+  revisits: number;
+  /** x, y, 1 / distance of solved points in every picture */
+  seen: Float32Array[];
+}
+
+/** Follows the phone, then decides what was scanned and what to build it from. Everything comes back in studio size. */
+export async function trackAndPlan(m: TrackRequest, onStage: (text: string) => Promise<boolean>): Promise<TrackAnswer | null> {
+  const { w, h } = m;
+  const nears = new Map(m.nears);
+  const track = await trackScan(
+    m.grays.map((g, i) => ({
+      gray: Float32Array.from(g),
+      quat: m.quats[i] ? new THREE.Quaternion(...m.quats[i]!) : null,
+      near: nears.get(i),
+    })),
+    w,
+    h,
+    m.fov,
+    onStage
+  );
+  if (!track) return null;
+  const sharp = m.grays.map((g) => {
+    let s = 0;
+    for (let y = 2; y < h - 2; y += 3)
+      for (let x = 2; x < w - 2; x += 3) {
+        const i = y * w + x;
+        s += (4 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w]) ** 2;
+      }
+    return Math.sqrt(s);
+  });
+  // The studio works at one viewing distance, so bring the scene to that size
+  const all: number[] = [];
+  track.seen.forEach((s) => {
+    for (let i = 0; i < s.length; i += 3) if (Math.abs(s[i] - w / 2) < w * 0.3 && Math.abs(s[i + 1] - h / 2) < h * 0.3) all.push(1 / s[i + 2]);
+  });
+  if (all.length < 30) return null;
+  all.sort((a, b) => a - b);
+  let k = BASE_LOOK_DIST / all[all.length >> 1];
+  let plan = planScan(track, nears, w, h, sharp, m.limits, m.tapped);
+  if (plan.item) {
+    const c = new THREE.Vector3(...plan.item.centre);
+    const d = plan.views.map((i) => track.position[i].distanceTo(c)).sort((a, b) => a - b);
+    k = BASE_LOOK_DIST / d[d.length >> 1];
+    plan = {
+      ...plan,
+      item: {
+        centre: [c.x * k, c.y * k, c.z * k],
+        radius: plan.item.radius * k,
+        up: plan.item.up,
+        floor: plan.item.floor * k,
+      },
+    };
+  }
+  return {
+    plan,
+    positions: track.position.map((p) => [p.x * k, p.y * k, p.z * k]),
+    quats: track.quaternion.map((q) => [q.x, q.y, q.z, q.w]),
+    placed: track.placed,
+    fovLongDeg: track.fovLongDeg,
+    medianPx: track.medianPx,
+    points: track.points,
+    revisits: track.revisits,
+    seen: track.seen.map((s) => s.map((v, i) => (i % 3 === 2 ? v / k : v))),
+  };
+}
+
+export interface MeasureView {
+  /** AI nearness on the picture's own grid */
+  near: Float32Array;
+  rgb: Uint8ClampedArray;
+  position: [number, number, number];
+  quat: [number, number, number, number];
+  /** Focal length in pixels */
+  f: number;
+  /** x, y, 1 / distance of solved points */
+  dots: Float32Array;
+  /** 0 where the picture has nothing to show */
+  valid?: Uint8Array;
+}
+
+export interface MeasureRequest {
+  w: number;
+  h: number;
+  views: MeasureView[];
+  helpers: { gray: Uint8Array; position: [number, number, number]; quat: [number, number, number, number]; f: number }[];
+}
+
+/** Distance given to pixels that show nothing */
+export const NOTHING = 1e6;
+
+const posed = (gray: Float32Array, position: [number, number, number], quat: [number, number, number, number], f: number): PosedPicture => {
+  const m = new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(...quat)).elements;
+  return { gray, rot: Float64Array.from([m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]), pos: position, f };
+};
+
+/** Straight line through (d, g) that ignores outliers */
+export function fitLine(d: ArrayLike<number>, g: ArrayLike<number>): [number, number] | null {
+  const n = d.length;
+  if (n < 8) return null;
+  let wt = new Float64Array(n).fill(1);
+  let a = 0;
+  let b = 0;
+  for (let it = 0; it < 15; it++) {
+    let s = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (let i = 0; i < n; i++) {
+      s += wt[i];
+      sx += wt[i] * d[i];
+      sy += wt[i] * g[i];
+      sxx += wt[i] * d[i] * d[i];
+      sxy += wt[i] * d[i] * g[i];
+    }
+    const den = s * sxx - sx * sx;
+    if (den < 1e-9 * s * s) return null;
+    a = (s * sxy - sx * sy) / den;
+    b = (sy - a * sx) / s;
+    const e = Float64Array.from({ length: n }, (_, i) => Math.abs(a * d[i] + b - g[i]) / Math.max(1e-6, g[i]));
+    const mid = e.slice().sort()[n >> 1] + 1e-4;
+    wt = e.map((v) => 1 / (1 + (v / (1.5 * mid)) ** 2));
+  }
+  return a > 0 ? [a, b] : null;
+}
+
+/** Real distances for every view. Null for a view whose AI depth could not be tied to the scene. */
+export async function measureViews(m: MeasureRequest, onStage: (text: string) => Promise<boolean>): Promise<(Float32Array | null)[]> {
+  const { w, h } = m;
+  const cams = m.views.map((v) => {
+    const gray = new Float32Array(w * h);
+    for (let i = 0; i < gray.length; i++) gray[i] = 0.3 * v.rgb[i * 3] + 0.59 * v.rgb[i * 3 + 1] + 0.11 * v.rgb[i * 3 + 2];
+    return posed(soft(gray, w, h), v.position, v.quat, v.f);
+  });
+  const extra = m.helpers.map((v) => posed(soft(Float32Array.from(v.gray), w, h), v.position, v.quat, v.f));
+  const found: (Float32Array | null)[] = [];
+  const out: (Float32Array | null)[] = [];
+  for (let a = 0; a < m.views.length; a++) {
+    if (!(await onStage(`Measuring true distances, view ${a + 1} of ${m.views.length}`))) return out;
+    const v = m.views[a];
+    const d: number[] = [];
+    const g: number[] = [];
+    for (let i = 0; i < v.dots.length; i += 3) {
+      const x = Math.round(v.dots[i]);
+      const y = Math.round(v.dots[i + 1]);
+      if (x < 0 || y < 0 || x >= w || y >= h) continue;
+      d.push(v.near[y * w + x]);
+      g.push(v.dots[i + 2]);
+    }
+    const line = fitLine(d, g);
+    if (!line) {
+      found.push(null);
+      continue;
+    }
+    const off: { u: number; v: number; residual: number }[] = [];
+    for (let i = 0; i < v.dots.length; i += 3) {
+      const x = v.dots[i];
+      const y = v.dots[i + 1];
+      if (x < 0 || y < 0 || x > w - 1 || y > h - 1) continue;
+      const guess = v.near[Math.round(y) * w + Math.round(x)] * line[0] + line[1];
+      if (Math.abs(v.dots[i + 2] - guess) < guess * 0.25) off.push({ u: (x / (w - 1)) * 2 - 1, v: 1 - (y / (h - 1)) * 2, residual: v.dots[i + 2] - guess });
+    }
+    const N = DEPTH_WARP_GRID_N;
+    const bend = off.length > 24 ? fitDisparityLattice(off, N, 0.12) : undefined;
+    const near = snapDepthToColorSilhouettes(diffuseDepthMap(v.near, v.rgb, w, h, 1), v.rgb, w, h, 1);
+    const inverse = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const gy = Math.min(N - 1.001, (y / (h - 1)) * (N - 1));
+      const y0 = gy | 0;
+      for (let x = 0; x < w; x++) {
+        let s = near[y * w + x] * line[0] + line[1];
+        if (bend) {
+          const gx = Math.min(N - 1.001, (x / (w - 1)) * (N - 1));
+          const x0 = gx | 0;
+          const q = y0 * N + x0;
+          const fx = gx - x0;
+          const fy = gy - y0;
+          s += (bend[q] * (1 - fx) + bend[q + 1] * fx) * (1 - fy) + (bend[q + N] * (1 - fx) + bend[q + N + 1] * fx) * fy;
+        }
+        inverse[y * w + x] = Math.max(0.04, s);
+      }
+    }
+    ((globalThis as any).__inv ??= []).push(inverse);
+    const others = [...cams.filter((_, i) => i !== a), ...extra];
+    // A wide search first, as the guess can be far out, then closer and closer
+    let better: Float32Array = inverse;
+    for (const [reach, stride] of [[3, 4], [1.2, 2], [0.5, 2]]) better = measureDepth(cams[a], w, h, better, others, reach, stride) ?? better;
+    found.push(better);
+  }
+  // A view that started from a poor guess stands out against its neighbours: start it again from theirs
+  for (let a = 0; a < found.length; a++) {
+    const own = found[a];
+    if (!own) {
+      out.push(null);
+      continue;
+    }
+    if (!(await onStage(`Comparing views, ${a + 1} of ${found.length}`))) return out;
+    let better = own;
+    const hint = askNeighbours(cams, found, a, w, h, m.views);
+    if (hint) {
+      const others = [...cams.filter((_, i) => i !== a), ...extra];
+      for (const [reach, stride] of [[1.2, 2], [0.5, 2]]) better = measureDepth(cams[a], w, h, hint, others, reach, stride) ?? better;
+    }
+    const { valid } = m.views[a];
+    // Right at an outline a pixel mixes the thing and what's behind it; views that see it head-on do better
+    const rim = new Uint8Array(w * h);
+    // Only for close-ups of one thing: in a room, other views rarely see behind each edge
+    if (valid)
+    for (let y = 2; y < h - 2; y++)
+      for (let x = 2; x < w - 2; x++) {
+        const i = y * w + x;
+        const k = better[i];
+        for (const d of [2, -2, 2 * w, -2 * w, 1, -1, w, -w])
+          if (Math.abs(better[i + d] - k) > k * 0.035) {
+            rim[i] = 1;
+            break;
+          }
+      }
+    out.push(better.map((s, i) => ((valid && !valid[i]) || rim[i] ? NOTHING : 1 / s)));
+  }
+  return out;
+}
+
+function soft(g: Float32Array, w: number, h: number): Float32Array {
+  const o = g.slice();
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      o[i] = (4 * g[i] + 2 * (g[i - 1] + g[i + 1] + g[i - w] + g[i + w]) + g[i - w - 1] + g[i - w + 1] + g[i + w - 1] + g[i + w + 1]) / 16;
+    }
+  return o;
+}
+
+/** What the other views say this one should have seen. Null when they largely agree already. */
+function askNeighbours(cams: PosedPicture[], inverse: (Float32Array | null)[], a: number, w: number, h: number, views: MeasureView[]): Float32Array | null {
+  const S = 4;
+  const W = Math.floor(w / S);
+  const H = Math.floor(h / S);
+  const A = cams[a];
+  const own = inverse[a]!;
+  const heard: number[][] = Array.from({ length: W * H }, () => []);
+  for (let b = 0; b < cams.length; b++) {
+    const g = inverse[b];
+    const B = cams[b];
+    if (b === a || !g) continue;
+    if (A.rot[6] * B.rot[6] + A.rot[7] * B.rot[7] + A.rot[8] * B.rot[8] < 0.55) continue;
+    const cell = new Float32Array(W * H);
+    const { valid } = views[b];
+    for (let y = 4; y < h - 4; y += 2)
+      for (let x = 4; x < w - 4; x += 2) {
+        const i = y * w + x;
+        const k = g[i];
+        if (valid && !valid[i]) continue;
+        if (Math.abs(g[i + 3] - k) > k * 0.03 || Math.abs(g[i + 3 * w] - k) > k * 0.03) continue;
+        const z = 1 / k;
+        const p = ((x - (w - 1) / 2) / B.f) * z;
+        const q = (((h - 1) / 2 - y) / B.f) * z;
+        const X = B.rot[0] * p + B.rot[3] * q - B.rot[6] * z + B.pos[0] - A.pos[0];
+        const Y = B.rot[1] * p + B.rot[4] * q - B.rot[7] * z + B.pos[1] - A.pos[1];
+        const Z = B.rot[2] * p + B.rot[5] * q - B.rot[8] * z + B.pos[2] - A.pos[2];
+        const d = -(A.rot[6] * X + A.rot[7] * Y + A.rot[8] * Z);
+        if (d < 0.05) continue;
+        const u = ((w - 1) / 2 + (A.f * (A.rot[0] * X + A.rot[1] * Y + A.rot[2] * Z)) / d) / S;
+        const v = ((h - 1) / 2 - (A.f * (A.rot[3] * X + A.rot[4] * Y + A.rot[5] * Z)) / d) / S;
+        const cx = Math.round(u);
+        const cy = Math.round(v);
+        if (cx < 0 || cy < 0 || cx >= W || cy >= H) continue;
+        const c = cy * W + cx;
+        if (1 / d > cell[c]) cell[c] = 1 / d;
+      }
+    for (let c = 0; c < cell.length; c++) if (cell[c] > 0) heard[c].push(cell[c]);
+  }
+  const fix = new Float32Array(W * H);
+  const sure = new Float32Array(W * H);
+  let off = 0;
+  let all = 0;
+  for (let c = 0; c < heard.length; c++) {
+    const l = heard[c].sort((p, q) => q - p);
+    const mine = own[((c / W) | 0) * S * w + (c % W) * S];
+    // The nearest surface at least two of them agree on hides whatever is behind it
+    for (let i = 0; i + 1 < l.length; i++) {
+      if (l[i] - l[i + 1] > l[i] * 0.02) continue;
+      const v = (l[i] + l[i + 1]) / 2;
+      fix[c] = v - mine;
+      sure[c] = 1;
+      all++;
+      if (Math.abs(fix[c]) > mine * 0.015) off++;
+      break;
+    }
+  }
+  if (all < W * H * 0.1 || off < all * 0.035) return null;
+  // Fill the gaps from around them
+  for (let pass = 0; pass < 12; pass++) {
+    const f2 = fix.slice();
+    const s2 = sure.slice();
+    for (let y = 1; y < H - 1; y++)
+      for (let x = 1; x < W - 1; x++) {
+        const c = y * W + x;
+        if (sure[c]) continue;
+        let s = 0;
+        let n = 0;
+        for (const j of [c - 1, c + 1, c - W, c + W])
+          if (sure[j]) {
+            s += fix[j];
+            n++;
+          }
+        if (n) {
+          f2[c] = s / n;
+          s2[c] = 1;
+        }
+      }
+    fix.set(f2);
+    sure.set(s2);
+  }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const c = Math.min(H - 1, Math.round(y / S)) * W + Math.min(W - 1, Math.round(x / S));
+      out[y * w + x] = Math.max(0.03, own[y * w + x] + fix[c]);
+    }
+  return out;
+}

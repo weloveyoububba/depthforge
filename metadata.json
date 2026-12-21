@@ -1,0 +1,10 @@
+{
+  "name": "Remix DepthForge 3D",
+  "description": "Photo and video to 3D point cloud and realistic mesh studio powered by on-device depth diffusion, with interactive 3D video scrubbing and OBJ/PLY export.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
