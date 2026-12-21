@@ -880,10 +880,11 @@ export default function App() {
               type="button"
               onClick={handleStartMotionTrack}
               title="3D Motion Tracker (10 FPS)"
+              aria-label="Motion tracker"
               className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-400/40 bg-[#1B1914] px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-amber-200 whitespace-nowrap shrink-0 transition-colors hover:border-amber-300 hover:bg-[#242118]"
             >
               <Crosshair className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-              <span className="hidden min-[420px]:inline">Track</span>
+              <span className="hidden min-[560px]:inline">Track</span>
             </button>
             <button
               type="button"
@@ -891,7 +892,9 @@ export default function App() {
               className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-[#121C25] px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-cyan-200 whitespace-nowrap shrink-0 transition-colors hover:border-cyan-300 hover:bg-[#162633]"
             >
               <Scan className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-              <span>Live Scan</span>
+              <span>
+                <span className="hidden min-[560px]:inline">Live </span>Scan
+              </span>
             </button>
             <button
               type="button"
