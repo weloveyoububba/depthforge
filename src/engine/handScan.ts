@@ -5,6 +5,7 @@ import type { HandTrack } from './handTrack';
 import { boxOf, DETAIL_LONG, isOn, type Followed, type Outline, type Tap } from './itemOutline';
 import { BASE_LOOK_DIST, cameraDistToNormDepth } from './sceneFusion';
 import { aim, asFrame, cutOut, shrink, toGray, type CloseUp, type Pixels, type ScanTools } from './scanFlow';
+import { tell } from './log';
 import { NOTHING, type MeasureRequest, type MeasureView } from './scanMeasure';
 import { shadowOf, type Shadow } from './solidItem';
 import type { AlignInput, Aligned } from './outlineAlign';
@@ -84,7 +85,7 @@ const CUT_OUT_RATE = 7.5;
 /** The same without a usable graphics chip, where every picture takes ten seconds */
 const SLOW_CUT_OUT = 70;
 /** Field of view of a phone's main camera over the long side, to begin with; the solving corrects it */
-const HAND_FOV = 68;
+const HAND_FOV = 69;
 
 const middle = (a: number[], at = 0.5): number => (a.length ? a.slice().sort((p, q) => p - q)[Math.min(a.length - 1, Math.floor(a.length * at))] : 0);
 
@@ -318,10 +319,14 @@ async function buildFrom(shots: Shot[], f: number, W: number, H: number, tools: 
 
   // --- Which pictures to build from: from every side, the clearest ones
   const from = new Map(shots.map((s) => [s, s.at.clone().sub(centre).normalize()]));
-  const ref = middle(shots.map((s) => s.crisp), 0.6) || 1;
+  // A plain side never looks as crisp as one with print on it, so a picture is only compared with others of the same side
+  const ref = new Map(shots.map((s) => {
+    const near = shots.map((o) => ({ o, off: from.get(s)!.angleTo(from.get(o)!) })).sort((p, q) => p.off - q.off);
+    return [s, middle(near.filter((v, i) => i < 9 || v.off < 0.35).map((v) => v.o.crisp), 0.6) || 1];
+  }));
   const large = Math.max(...shots.map((s) => Math.max(s.picture.width, s.picture.height)));
   const worth = (s: Shot) =>
-    Math.min(1.3, 0.1 + 0.9 * (s.crisp / ref)) * whole.get(s)! * (0.4 + 0.6 * s.outline.sure) * (Math.max(s.picture.width, s.picture.height) < large ? 0.75 : 1);
+    Math.min(1.3, 0.1 + 0.9 * (s.crisp / ref.get(s)!)) * whole.get(s)! * (0.4 + 0.6 * s.outline.sure) * (Math.max(s.picture.width, s.picture.height) < large ? 0.75 : 1);
   const spread = (pool: Shot[], most: number, least: number): Shot[] => {
     if (!pool.length) return [];
     const out = [pool.reduce((a, b) => (worth(b) > worth(a) ? b : a))];
@@ -376,6 +381,7 @@ async function buildFrom(shots: Shot[], f: number, W: number, H: number, tools: 
   }
   if (looks.filter((l) => l.main).length < 4) return why('too few close-ups');
   tools.rest();
+  tell(`views ${looks.filter((l) => l.main).map((l) => l.s.picture.time.toFixed(1)).join(' ')}, helpers ${looks.filter((l) => !l.main).map((l) => l.s.picture.time.toFixed(1)).join(' ')}`);
 
   // --- Every picture put exactly in place by its outline
   tools.onStep(5, 'Fitting the outlines together', 0);
@@ -394,11 +400,12 @@ async function buildFrom(shots: Shot[], f: number, W: number, H: number, tools: 
     });
     centre = new THREE.Vector3(...fitted.centre);
     radius = fitted.radius;
+    tell(`outlines that don't fit: ${looks.filter((_, i) => !fitted.placed[i].good).map((l) => l.s.picture.time.toFixed(1)).join(' ')}`);
   } else console.warn('The outlines could not be fitted together');
 
   // --- True distances
   const spots = spotsOf(looks, turns, ats, f, W, H);
-  const request: MeasureRequest = { w: size, h: size, views: [], helpers: [] };
+  const request: MeasureRequest = { w: size, h: size, turned: true, views: [], helpers: [] };
   const made: { frame: DepthFrame; clear: Uint8Array; view: MeasureView }[] = [];
   const v3 = new THREE.Vector3();
   for (const [i, { s, c, main, gray, shadow }] of looks.entries()) {
@@ -425,15 +432,18 @@ async function buildFrom(shots: Shot[], f: number, W: number, H: number, tools: 
       const y = (size - 1) / 2 - (F * v3.y) / -v3.z;
       if (x >= 0 && y >= 0 && x <= size - 1 && y <= size - 1 && firm[Math.round(y) * size + Math.round(x)]) dots.push(x, y, 1 / z);
     }
-    // What the outlines fix is exact too, and there is plenty of it even on a plain thing
+    const rims: number[] = [];
     const edges = fitted?.edges[i];
     if (edges) for (let q = 0; q < edges.length; q += 3) {
       const x = edges[q] * size - 0.5;
       const y = edges[q + 1] * size - 0.5;
-      if (firm[Math.max(0, Math.min(size - 1, Math.round(y))) * size + Math.max(0, Math.min(size - 1, Math.round(x)))]) dots.push(x, y, edges[q + 2]);
+      if (x >= 0 && y >= 0 && x <= size - 1 && y <= size - 1 && firm[Math.round(y) * size + Math.round(x)]) rims.push(x, y, edges[q + 2]);
     }
     const rough = fitted?.depth[i].map((v, q) => (q % 3 === 2 ? v : v * size - 0.5));
-    const view: MeasureView = { near, rgb: main.rgb, position, quat, f: F, dots: Float32Array.from(dots), rough, valid: firm };
+    const room = shadow.way.some((v) => v < 0);
+    const view: MeasureView = { near, rgb: main.rgb, position, quat, f: F, dots: Float32Array.from(dots), edges: Float32Array.from(rims), rough, valid: firm };
+    if (fitted) Object.assign(view, { first: fitted.first[i], last: fitted.last[i] });
+    if (room) view.behind = 1 / (new THREE.Vector3(...position).distanceTo(centre) + radius);
     made.push({ view, frame: asFrame(size, size, main.rgb, s.picture.time, view, (Math.atan(c.tan) * 360) / Math.PI, main.url, main.T, main.T), clear });
   }
   request.views = made.map((m) => m.view);

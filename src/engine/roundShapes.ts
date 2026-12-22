@@ -1006,13 +1006,13 @@ function layOn(skin: Skin, p: Points, b: Body, grain: number): Skin {
 
 /**
  * Lays the round body of an item on its smooth shape. Gives back the very same skin when nothing is clearly round.
- * `grain` is the size of the scan's own detail, `up` a likely direction for the axis.
+ * `grain` is the size of the scan's own detail, `up` a likely direction for the axis. The axis comes back with a new skin.
  */
-export function smoothRound<T extends Skin>(skin: T, grain: number, looks: Look[], up: V3): T | Skin {
+export function smoothRound<T extends Skin>(skin: T, grain: number, looks: Look[], up: V3): T | (Skin & { axis: V3 }) {
   const p = measured(skin);
   const best = likelyAxes(few(p, 3000), [up])[0];
   if (!best || best.score < 0.78) return skin;
   const b = turned(p, best.axis, grain);
   if (!b || !isRound(b, best.score, looks)) return skin;
-  return layOn(skin, p, b, grain);
+  return { ...layOn(skin, p, b, grain), axis: b.axis.a };
 }

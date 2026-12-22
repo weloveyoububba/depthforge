@@ -14,6 +14,16 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-22, owner's Claude, v34: in-hand scan holds up on plain things, and cups come out hollow
+- **Why:** a made-up recording of a coffee mug (plain sides, handle often covered, true turning known) failed in v33: up to 82 degrees wrong. On plain parts the tracking AI follows shading, which stays behind while the item turns, so the turning comes out too small.
+- **Turning** (`handSolve.ts`, `handTrack.ts`, `spotTrack.ts`): firm spots (print, edges) count for more than vague ones, and vague ones only fill in (`firmOnes`, `CARRY`). The lens stays within 9 % of a phone's main camera (`LENS_ROOM`). When details from the start come round in the wrong place, the turn is closed and the error spread out (`closuresOf`, `closed`).
+- **Hollows:** by its outlines a cup has a lid. Now what the outlines say means "there or farther" (`fitWithin`, `deepest` in `scanMeasure.ts`), and `hollow` in `solidItem.ts` opens parts of the skin that the pictures look right through, keeping a wall.
+- **Views:** a plain side is no longer passed over because it looks less crisp than a printed one (`handScan.ts`).
+- **Upright:** finished in-hand items stand straight, along their axis or on a flat side (`setDown` in `surfaceFusion.ts`).
+- **Tested:** the made-up mug, whole build: all 360 pictures within 10 degrees, 307 within 3; outside 0.7 % of its height off on average, handle 1.3 %. The real bottle (327 of 327) and motor (339 of 341) again, as good or better. A normal scan of a real chip bag comes out exactly as in v33. A whole in-hand scan in Chromium without a graphics chip, from tap to saved file. Both AIs give the right answers on a software graphics chip.
+- **Not tested:** a real iPhone, a real mug.
+- **Weak:** the inside of a cup is uneven and its wall too thick near the rim; handles are a bit wavy; finger shadows leave grey smudges on plain white sides.
+
 ### 2026-12-22, owner's Claude, v33: in-hand scan, fixes before the first phone test
 - **Bug fixed:** time spent on the tapped picture before Start counted as filming (`pickPictures` in `handScan.ts`). A minute there left only a third of the pictures for the real recording. Pauses no longer count.
 - **Long recordings:** at most 480 pictures are followed. More than that is thinned out by how fast the item moved (`speed`, from `HandWatch`), so quick flips keep all their pictures.

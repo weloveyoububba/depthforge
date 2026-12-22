@@ -16,6 +16,8 @@ export interface PosedPicture {
   f: number;
   /** Taken from close by */
   detail?: boolean;
+  /** An item that was turned by hand */
+  turned?: boolean;
 }
 
 // How little contrast already counts as something to measure with, and how strongly neighbours are held together.
@@ -118,6 +120,19 @@ export function measureDepth(
     const v = Math.max(0, sAA[i] - (sA[i] * sA[i]) / n) / n;
     firm[i] = v / (v + faint);
     sAA[i] = v * n;
+  }
+
+  // Just behind the edge of something nearer, as inside a cup along its rim, only that edge is seen to line up, and it would
+  // pull what lies behind it forward: a cup would get a lid
+  if (own.turned) for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    let most = 0;
+    for (let b = -r - 1; b <= r + 1; b++) for (let a = -r - 1; a <= r + 1; a++) {
+      const X = x + a;
+      const Y = y + b;
+      if (X >= 0 && Y >= 0 && X < W && Y < H && D[Y * W + X] > most) most = D[Y * W + X];
+    }
+    if (most > D[i] * 1.04) firm[i] = 0;
   }
 
   const B = new Float32Array(N);

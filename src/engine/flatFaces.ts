@@ -281,12 +281,12 @@ function square(faces: Face[]): boolean {
 /**
  * @param empty how far a place lies where nothing of the item can be, in units of length; 0 or less where it can
  */
-export function layFlat<T extends Skin>(skin: T, grain: number, empty?: (x: number, y: number, z: number) => number): { skin: T | Skin; faces: number; box: boolean } {
+export function layFlat<T extends Skin>(skin: T, grain: number, empty?: (x: number, y: number, z: number) => number): { skin: T | Skin; sides: V3[]; box: boolean } {
   const { pos, tri } = skin;
   const n = pos.length / 3;
   const { nor, size } = facing(pos, tri, 7);
   const faces = findFaces(pos, nor, size, tri, grain);
-  if (!faces.length) return { skin, faces: 0, box: false };
+  if (!faces.length) return { skin, sides: [], box: false };
   const box = square(faces);
   for (const f of faces) {
     // As far out as most of the face lies
@@ -367,5 +367,5 @@ export function layFlat<T extends Skin>(skin: T, grain: number, empty?: (x: numb
     }
   const out = pos.slice();
   for (let i = 0; i < out.length; i++) out[i] += move[i];
-  return { skin: { pos: out, ghost: skin.ghost, tri }, faces: faces.length, box };
+  return { skin: { pos: out, ghost: skin.ghost, tri }, sides: faces.map((f) => f.toN), box };
 }

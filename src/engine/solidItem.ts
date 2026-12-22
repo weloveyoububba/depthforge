@@ -442,8 +442,8 @@ function settleViews(L: Level, u: Float32Array, views: Weighed[], grain: number)
   });
 }
 
-/** Counts what the measured pictures say */
-function count(L: Level, views: Weighed[], spots: Float32Array, base: Float32Array): Float32Array {
+/** Counts what the measured pictures say. `free`: how much it counts that nothing is in front of what they saw */
+function count(L: Level, views: Weighed[], spots: Float32Array, base: Float32Array, free = 0.35): Float32Array {
   const { n, voxel, corner, at, band } = L;
   const votes = base.slice();
   for (const V of views) {
@@ -481,7 +481,7 @@ function count(L: Level, views: Weighed[], spots: Float32Array, base: Float32Arr
       // Behind the surface nothing was seen
       if (e < -1.6) continue;
       let wt = cf;
-      if (e > 1) wt *= 0.35;
+      if (e > 1) wt *= free;
       else if (e < -1) wt *= 0.5;
       const f = ((Math.max(-1, Math.min(1, e)) + 1) / 2) * (BINS - 1);
       const m = Math.min(BINS - 2, f | 0);
@@ -512,6 +512,143 @@ function count(L: Level, views: Weighed[], spots: Float32Array, base: Float32Arr
     }
   }
   return votes;
+}
+
+/**
+ * Lines of sight that just graze the rim of a cup also graze everything between one side of the rim and the other, and would
+ * close it with a lid. So what the outlines say about a place only counts while the pictures that look at it don't see farther.
+ */
+function notSeenThrough(spots: Float32Array, views: Weighed[], room: number): Float32Array {
+  const out: number[] = [];
+  for (let s = 0; s < spots.length; s += 7) {
+    let there = 0.02;
+    let through = 0;
+    for (const V of views) {
+      const { r, cam, w, h, dist, worth } = V;
+      const x = spots[s] - cam.x;
+      const y = spots[s + 1] - cam.y;
+      const z = spots[s + 2] - cam.z;
+      const d = -(r[6] * x + r[7] * y + r[8] * z);
+      if (d < 0.05) continue;
+      const u = Math.round((w - 1) / 2 + (((r[0] * x + r[1] * y + r[2] * z) / d) * (w - 1)) / 2 / V.tanX);
+      const v = Math.round((h - 1) / 2 - (((r[3] * x + r[4] * y + r[5] * z) / d) * (h - 1)) / 2 / V.tanY);
+      if (u < 0 || v < 0 || u >= w || v >= h) continue;
+      const i = v * w + u;
+      if (!(worth[i] > 0) || dist[i] > 1e5) continue;
+      if (dist[i] > d + room) through += worth[i];
+      else if (dist[i] > d - room) there += worth[i];
+    }
+    const say = there / (there + through);
+    if (say > 0.3) out.push(...spots.subarray(s, s + 6), spots[s + 6] * Math.min(1, 1.5 * say));
+  }
+  return Float32Array.from(out);
+}
+
+/** Walls of a hollow are at least this thick, in cells */
+const SHELL = 3;
+
+/**
+ * Outlines can't tell that a cup is hollow: by them it has a lid. Here those parts of the skin are found that the pictures look
+ * right through, and what lies behind them is opened as far as the pictures see. Walls whose outside is really there stay.
+ * Null when there is no such part.
+ */
+function hollow(L: Level, u: Float32Array, views: Weighed[], spots: Float32Array, radius: number, trust: number): Float32Array | null {
+  const { n, id, at, voxel, corner } = L;
+  const N2 = n * n;
+  const val = (c: number): number => (id[c] < 0 || id[c] === undefined ? 1 : u[id[c]]);
+  const room = 0.06 * radius;
+  // --- which parts of the skin are really there
+  const skinCells: number[] = [];
+  const say: number[] = [];
+  for (let q = 0; q < at.length; q++) {
+    if (u[q] >= 0) continue;
+    const c = at[q];
+    if (val(c + 1) < 0 && val(c - 1) < 0 && val(c + n) < 0 && val(c - n) < 0 && val(c + N2) < 0 && val(c - N2) < 0) continue;
+    const g: V3 = [val(c + 1) - val(c - 1), val(c + n) - val(c - n), val(c + N2) - val(c - N2)];
+    const l = Math.hypot(...g) || 1;
+    const p: V3 = [corner[0] + (c % n) * voxel, corner[1] + (((c / n) | 0) % n) * voxel, corner[2] + ((c / N2) | 0) * voxel];
+    let there = 0;
+    let through = 0;
+    for (const V of views) {
+      const { r, cam, w, h, dist, first } = V;
+      const x = p[0] - cam.x;
+      const y = p[1] - cam.y;
+      const z = p[2] - cam.z;
+      if (-(g[0] * x + g[1] * y + g[2] * z) < 0.12 * l * Math.hypot(x, y, z)) continue;
+      const d = -(r[6] * x + r[7] * y + r[8] * z);
+      if (d < 0.05) continue;
+      const a = Math.round((w - 1) / 2 + (((r[0] * x + r[1] * y + r[2] * z) / d) * (w - 1)) / 2 / V.tanX);
+      const b = Math.round((h - 1) / 2 - (((r[3] * x + r[4] * y + r[5] * z) / d) * (h - 1)) / 2 / V.tanY);
+      if (a < 0 || b < 0 || a >= w || b >= h) continue;
+      const i = b * w + a;
+      if (!(first[i] > 0) || dist[i] > 1e5) continue;
+      if (dist[i] > d + room) through += first[i];
+      else if (Math.abs(dist[i] - d) < 0.6 * room) there += first[i];
+    }
+    skinCells.push(c);
+    say.push(there + through > 0.05 ? through / (there + through) : 0);
+  }
+  // --- a lid is a part of some size, not a speck
+  const which = new Map(skinCells.map((c, i) => [c, i]));
+  const calm = say.map((_, i) => {
+    let s = 0;
+    let m = 0;
+    for (let z = -2; z <= 2; z++) for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) {
+      const j = which.get(skinCells[i] + z * N2 + y * n + x);
+      if (j === undefined) continue;
+      s += say[j];
+      m++;
+    }
+    return s / m > 0.6;
+  });
+  const lid = new Uint8Array(skinCells.length);
+  const done = new Uint8Array(skinCells.length);
+  let open = 0;
+  for (let i = 0; i < calm.length; i++) {
+    if (!calm[i] || done[i]) continue;
+    const part = [i];
+    done[i] = 1;
+    for (let k = 0; k < part.length; k++) for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) {
+      const j = which.get(skinCells[part[k]] + z * N2 + y * n + x);
+      if (j === undefined || done[j] || !calm[j]) continue;
+      done[j] = 1;
+      part.push(j);
+    }
+    if (part.length * voxel * voxel < (0.2 * radius) ** 2) continue;
+    open += part.length;
+    for (const j of part) lid[j] = 1;
+  }
+  tell(`openings: ${open} of ${skinCells.length} cells of skin`);
+  if (!open) return null;
+  // --- the walls: everything close to a part of the skin that is there, and not closer to a lid
+  const R = SHELL;
+  const real = new Float32Array(at.length).fill(99);
+  const gone = new Float32Array(at.length).fill(99);
+  skinCells.forEach((c, i) => {
+    const to = lid[i] ? gone : real;
+    for (let z = -R; z <= R; z++) for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+      const q = id[c + z * N2 + y * n + x];
+      if (!(q >= 0)) continue;
+      const d = Math.hypot(x, y, z);
+      if (d < to[q]) to[q] = d;
+    }
+  });
+  const before = views.map((V) => ({ ...V, worth: V.first }));
+  const votes = count(L, before, spots, L.votes, 0.8);
+  const pull = L.pull.slice();
+  const start = u.slice();
+  for (let q = 0; q < at.length; q++) {
+    if (real[q] <= R && real[q] <= gone[q]) {
+      pull[q] = 6;
+      continue;
+    }
+    let s = -pull[q];
+    for (let b = 0; b < BINS; b++) s += votes[q * BINS + b] * ((b / (BINS - 1)) * 2 - 1);
+    if (s > 0) start[q] = 1;
+  }
+  const next = settle({ ...L, pull }, votes, trust, start, 120);
+  for (let q = 0; q < next.length; q++) if (u[q] > next[q]) next[q] = u[q];
+  return next;
 }
 
 /** The smoothest skin the votes allow. 1 outside, -1 inside, 0 on the skin */
@@ -801,7 +938,7 @@ export function buildSolid(views: SolidView[], shadows: Shadow[], spots: Float32
   for (const v of rough.rim) if (v < 0) within++;
   if (within * rough.voxel ** 3 > NO_IDEA * ballOf(radius * 1.1)) return null;
   let seen = views.map(weigh);
-  const fixed = both(spots, rimSpots(rough, shadows, centre, radius));
+  const fixed = both(spots, notSeenThrough(rimSpots(rough, shadows, centre, radius), seen, 0.12 * radius));
   let u0 = settle(rough, count(rough, seen, fixed, rough.votes), trust * 2, null, 150);
   tell('settled', lap());
   for (let round = 0; round < 3 && seen.length; round++) {
@@ -811,13 +948,15 @@ export function buildSolid(views: SolidView[], shadows: Shadow[], spots: Float32
   tell('views set right', lap());
   const sharp = openLevel(shadows, centre, radius, fine, fine * 5, full);
   tell('fine cells', sharp.at.length, 'of', sharp.n ** 3, lap());
-  const edge = rimSpots(sharp, shadows, centre, radius);
+  const edge = notSeenThrough(rimSpots(sharp, shadows, centre, radius), seen, 0.12 * radius);
   tell('outline spots', edge.length / 7, lap());
   const v1 = count(sharp, seen, both(spots, edge), sharp.votes);
   tell('votes', lap());
   const u1 = settle(sharp, v1, trust, finer(rough, u0, sharp), 60);
   tell('settled', lap());
-  const s = skin(sharp, u1);
+  const u2 = hollow(sharp, u1, seen, both(spots, edge), radius, trust);
+  if (u2) tell('hollow', lap());
+  const s = skin(sharp, u2 ?? u1);
   tell('skin', s.tri.length / 3, lap());
   return { ...s, voxel: fine };
 }

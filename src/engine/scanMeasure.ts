@@ -104,8 +104,14 @@ export interface MeasureView {
   f: number;
   /** x, y, 1 / distance of solved points */
   dots: Float32Array;
-  /** The same from a rough idea of the shape. Only used to tie the AI's depth to the scene */
+  /** The same where the outlines touch the item, and from the shape they leave: the item is there or farther away */
+  edges?: Float32Array;
   rough?: Float32Array;
+  /** 1 / distance of the nearest and the farthest the surface can be, as square grids over the picture; 0 beside the item */
+  first?: Float32Array;
+  last?: Float32Array;
+  /** 1 / distance of the far side of the item. The room seen behind it is farther away than that */
+  behind?: number;
   /** 0 where the picture has nothing to show */
   valid?: Uint8Array;
   /** Taken from close by */
@@ -115,6 +121,8 @@ export interface MeasureView {
 export interface MeasureRequest {
   w: number;
   h: number;
+  /** An item that was turned by hand */
+  turned?: boolean;
   views: MeasureView[];
   helpers: { gray: Uint8Array; position: [number, number, number]; quat: [number, number, number, number]; f: number }[];
 }
@@ -154,13 +162,139 @@ export function fitLine(d: ArrayLike<number>, g: ArrayLike<number>): [number, nu
   return a > 0 ? [a, b] : null;
 }
 
+/**
+ * The same with help from the shape the outlines leave. That shape has no hollows: over the mouth of a cup it lies like a lid,
+ * while the AI rightly looks inside. So a place may be farther away than it says, but never nearer.
+ * @param exact so many at the front are solved points, the others come from the outlines
+ * @param behind where the AI sees the farthest thing in the picture, nothing may be nearer than this
+ */
+export function fitWithin(d: number[], g: number[], exact: number, behind = Infinity): [number, number] | null {
+  const n = d.length;
+  if (n < 8) return null;
+  const low = d.reduce((a, b) => Math.min(a, b), Infinity);
+  const wide = d.reduce((a, b) => Math.max(a, b), -Infinity) - low;
+  if (!(wide > 0)) return null;
+  const NEAR = 0.025;
+  const share = exact ? Math.max(1, (n - exact) / exact) : 1;
+  const worth = (a: number, b: number): number => {
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+      const e = (a * d[i] + b - g[i]) / g[i] / NEAR;
+      s += (i < exact ? share : 1) / (1 + e * e);
+      if (i >= exact && e > 1) s -= Math.min(1, e / 4);
+    }
+    return s;
+  };
+  const roll = dice(n * 7 + 1);
+  let best: [number, number] | null = null;
+  let top = -Infinity;
+  for (let k = 0; k < 600; k++) {
+    const i = roll(n);
+    const j = roll(n);
+    if (Math.abs(d[i] - d[j]) < 0.12 * wide) continue;
+    let a = (g[i] - g[j]) / (d[i] - d[j]);
+    let b = g[i] - a * d[i];
+    if (b > behind && d[i] > 0.2) {
+      b = behind;
+      a = (g[i] - b) / d[i];
+    }
+    if (!(a > 0) || b > behind) continue;
+    const w = worth(a, b);
+    if (w > top) {
+      top = w;
+      best = [a, b];
+    }
+  }
+  if (!best) return null;
+  let [a, b] = best;
+  for (let it = 0; it < 10; it++) {
+    let s = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (let i = 0; i < n; i++) {
+      const e = (a * d[i] + b - g[i]) / g[i] / NEAR;
+      const w = (i < exact ? share : 1) / (1 + e * e) ** 2;
+      s += w;
+      sx += w * d[i];
+      sy += w * g[i];
+      sxx += w * d[i] * d[i];
+      sxy += w * d[i] * g[i];
+    }
+    const den = s * sxx - sx * sx;
+    let next = (s * sxy - sx * sy) / den;
+    let base = (sy - next * sx) / s;
+    if (base > behind) {
+      base = behind;
+      next = (sxy - base * sx) / sxx;
+    }
+    if (!(next > 0) || !Number.isFinite(base)) break;
+    a = next;
+    b = base;
+  }
+  return [a, b];
+}
+
+/** Same numbers every time, so a scan always gives the same result */
+function dice(seed: number): (n: number) => number {
+  let s = seed;
+  return (n) => {
+    s = (s * 48271) % 2147483647;
+    return s % n;
+  };
+}
+
+/** A square grid over the picture read at a pixel, leaving out its empty places. 0 where all are empty */
+function read(grid: Float32Array, x: number, y: number, w: number, h: number): number {
+  const n = Math.round(Math.sqrt(grid.length));
+  const a = Math.max(0, Math.min(n - 1.001, ((x + 0.5) / w) * n - 0.5));
+  const b = Math.max(0, Math.min(n - 1.001, ((y + 0.5) / h) * n - 0.5));
+  const i = (b | 0) * n + (a | 0);
+  const f = a - (a | 0);
+  const g = b - (b | 0);
+  let s = 0;
+  let all = 0;
+  const add = (v: number, k: number) => {
+    if (!(v > 0)) return;
+    s += k * v;
+    all += k;
+  };
+  add(grid[i], (1 - f) * (1 - g));
+  add(grid[i + 1], f * (1 - g));
+  add(grid[i + n], (1 - f) * g);
+  add(grid[i + n + 1], f * g);
+  return all > 0.01 ? s / all : 0;
+}
+
+/** Behind the shape the outlines leave by more than this share of its distance it is a hollow, as inside a cup */
+const HOLLOW = 0.05;
+
+/**
+ * The least 1 / distance of every pixel. The AI is right about what is hollow, but not about how deep, so there the far wall is
+ * the limit. Elsewhere the surface is close to the shape that the outlines leave: on a plain side the matching finds little to
+ * hold on to and wanders off, with the shadow of a finger for one.
+ */
+function deepest(guess: Float32Array, v: MeasureView, w: number, h: number): Float32Array | null {
+  const { first, last } = v;
+  if (!first || !last) return null;
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    const front = read(first, x, y, w, h);
+    out[i] = Math.max(read(last, x, y, w, h), guess[i] < (1 - 0.9 * HOLLOW) * front ? 0 : (1 - 0.7 * HOLLOW) * front);
+  }
+  return out;
+}
+
+function atLeast(inverse: Float32Array, least: Float32Array | null): Float32Array {
+  if (least) for (let i = 0; i < inverse.length; i++) if (inverse[i] < least[i]) inverse[i] = least[i];
+  return inverse;
+}
+
 /** The pictures as the matcher wants them: softened grey, with where and how each was taken */
 function preparePictures(m: MeasureRequest): { cams: PosedPicture[]; extra: PosedPicture[] } {
   const { w, h } = m;
   const cams = m.views.map((v) => {
     const gray = new Float32Array(w * h);
     for (let i = 0; i < gray.length; i++) gray[i] = 0.3 * v.rgb[i * 3] + 0.59 * v.rgb[i * 3 + 1] + 0.11 * v.rgb[i * 3 + 2];
-    return { ...posed(soft(gray, w, h), v.position, v.quat, v.f), detail: v.detail };
+    return { ...posed(soft(gray, w, h), v.position, v.quat, v.f), detail: v.detail, turned: m.turned };
   });
   const extra = m.helpers.map((v) => posed(soft(Float32Array.from(v.gray), w, h), v.position, v.quat, v.f));
   return { cams, extra };
@@ -190,15 +324,16 @@ export async function measureFirst(
       d.push(v.near[y * w + x]);
       g.push(v.dots[i + 2]);
     }
+    const exact = d.length;
     // Few points, all on one side perhaps: then a rough idea of the whole shape helps to get scale and slant right
-    if (v.rough) for (let i = 0; i < v.rough.length; i += 3) {
-      const x = Math.round(v.rough[i]);
-      const y = Math.round(v.rough[i + 1]);
+    for (const more of [v.edges, v.rough]) if (more) for (let i = 0; i < more.length; i += 3) {
+      const x = Math.round(more[i]);
+      const y = Math.round(more[i + 1]);
       if (x < 0 || y < 0 || x >= w || y >= h || (v.valid && !v.valid[y * w + x])) continue;
       d.push(v.near[y * w + x]);
-      g.push(v.rough[i + 2]);
+      g.push(more[i + 2]);
     }
-    const line = fitLine(d, g);
+    const line = v.rough ? fitWithin(d, g, exact, v.behind) : fitLine(d, g);
     if (!line) {
       found.push(null);
       continue;
@@ -210,6 +345,12 @@ export async function measureFirst(
       if (x < 0 || y < 0 || x > w - 1 || y > h - 1) continue;
       const guess = v.near[Math.round(y) * w + Math.round(x)] * line[0] + line[1];
       if (Math.abs(v.dots[i + 2] - guess) < guess * 0.25) off.push({ u: (x / (w - 1)) * 2 - 1, v: 1 - (y / (h - 1)) * 2, residual: v.dots[i + 2] - guess });
+    }
+    // What the outlines fix is exact too, and there is plenty of it even on a plain thing. Only not over a hollow
+    if (v.edges) for (let i = 0; i < v.edges.length; i += 3) {
+      const [x, y, k] = [v.edges[i], v.edges[i + 1], v.edges[i + 2]];
+      const guess = v.near[Math.round(y) * w + Math.round(x)] * line[0] + line[1];
+      if (k - guess < guess * 0.06 && guess - k < guess * 0.25) off.push({ u: (x / (w - 1)) * 2 - 1, v: 1 - (y / (h - 1)) * 2, residual: k - guess });
     }
     const N = DEPTH_WARP_GRID_N;
     const bend = off.length > 24 ? fitDisparityLattice(off, N, 0.12) : undefined;
@@ -235,8 +376,9 @@ export async function measureFirst(
     if ((globalThis as any).__inv) (globalThis as any).__inv[a] = inverse;
     const others = [...cams.filter((_, i) => i !== a), ...extra];
     // A wide search first, as the guess can be far out, then closer and closer
-    let better: Float32Array = inverse;
-    for (const [reach, stride] of [[3, 4], [1.2, 2], [0.5, 2]]) better = measureDepth(cams[a], w, h, better, others, reach, stride) ?? better;
+    const least = deepest(inverse, v, w, h);
+    let better = atLeast(inverse, least);
+    for (const [reach, stride] of [[3, 4], [1.2, 2], [0.5, 2]]) better = atLeast(measureDepth(cams[a], w, h, better, others, reach, stride) ?? better, least);
     found.push(better);
   }
   return found;
@@ -262,8 +404,9 @@ export async function measureSecond(
     let better = own;
     const hint = askNeighbours(cams, found, a, w, h, m.views);
     if (hint) {
+      const least = deepest(own, m.views[a], w, h);
       const others = [...cams.filter((_, i) => i !== a), ...extra];
-      for (const [reach, stride] of [[1.2, 2], [0.5, 2]]) better = measureDepth(cams[a], w, h, hint, others, reach, stride) ?? better;
+      for (const [reach, stride] of [[1.2, 2], [0.5, 2]]) better = atLeast(measureDepth(cams[a], w, h, hint, others, reach, stride) ?? better, least);
     }
     const { valid } = m.views[a];
     out.push(better.map((s, i) => (valid && !valid[i] ? NOTHING : 1 / s)));
@@ -331,6 +474,21 @@ function askNeighbours(cams: PosedPicture[], inverse: (Float32Array | null)[], a
   }
   const fix = new Float32Array(W * H);
   const sure = new Float32Array(W * H);
+  const mineAt = (x: number, y: number) => own[y * S * w + x * S];
+  /** Beside the rim of a cup the neighbours may mean the rim, which this view knows already, and not what lies behind it */
+  const known = (c: number, v: number): boolean => {
+    const x = c % W;
+    const y = (c / W) | 0;
+    for (let j = Math.max(0, y - 2); j <= Math.min(H - 1, y + 2); j++) for (let i = Math.max(0, x - 2); i <= Math.min(W - 1, x + 2); i++) if (Math.abs(mineAt(i, j) - v) < 0.025 * v) return true;
+    return false;
+  };
+  /** Few pictures look into a hollow, so there the others have nothing to say */
+  const inside = (c: number): boolean => {
+    const { first } = views[a];
+    const x = (c % W) * S;
+    const y = ((c / W) | 0) * S;
+    return Boolean(first) && own[y * w + x] < (1 - 0.9 * HOLLOW) * read(first!, x, y, w, h);
+  };
   let off = 0;
   let all = 0;
   for (let c = 0; c < heard.length; c++) {
@@ -340,6 +498,7 @@ function askNeighbours(cams: PosedPicture[], inverse: (Float32Array | null)[], a
     for (let i = 0; i + 1 < l.length; i++) {
       if (l[i] - l[i + 1] > l[i] * 0.02) continue;
       const v = (l[i] + l[i + 1]) / 2;
+      if (A.turned && (inside(c) || (Math.abs(v - mine) > 0.04 * mine && known(c, v)))) break;
       fix[c] = v - mine;
       sure[c] = 1;
       all++;
@@ -348,6 +507,18 @@ function askNeighbours(cams: PosedPicture[], inverse: (Float32Array | null)[], a
     }
   }
   if (all < W * H * 0.1 || off < all * 0.035) return null;
+  // Two that agree by chance somewhere inside a cup would spread over all of it. What is really there is seen in many places
+  if (A.turned) for (let pass = 0; pass < 2; pass++) {
+    const alone: number[] = [];
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const c = y * W + x;
+      if (!sure[c]) continue;
+      let n = 0;
+      for (let j = -W; j <= W; j += W) for (let i = -1; i <= 1; i++) if ((i || j) && sure[c + j + i] && Math.abs(fix[c + j + i] - fix[c]) < 0.03 * mineAt(x, y)) n++;
+      if (n < 4) alone.push(c);
+    }
+    for (const c of alone) sure[c] = fix[c] = 0;
+  }
   // Fill the gaps from around them
   for (let pass = 0; pass < 12; pass++) {
     const f2 = fix.slice();
@@ -355,11 +526,11 @@ function askNeighbours(cams: PosedPicture[], inverse: (Float32Array | null)[], a
     for (let y = 1; y < H - 1; y++)
       for (let x = 1; x < W - 1; x++) {
         const c = y * W + x;
-        if (sure[c]) continue;
+        if (sure[c] || (A.turned && inside(c))) continue;
         let s = 0;
         let n = 0;
-        for (const j of [c - 1, c + 1, c - W, c + W])
-          if (sure[j]) {
+        for (const [j, i, k] of [[c - 1, x - 1, y], [c + 1, x + 1, y], [c - W, x, y - 1], [c + W, x, y + 1]])
+          if (sure[j] && (!A.turned || Math.abs(mineAt(i, k) - mineAt(x, y)) < 0.03 * mineAt(x, y))) {
             s += fix[j];
             n++;
           }
@@ -374,8 +545,20 @@ function askNeighbours(cams: PosedPicture[], inverse: (Float32Array | null)[], a
   const out = new Float32Array(w * h);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      const c = Math.min(H - 1, Math.round(y / S)) * W + Math.min(W - 1, Math.round(x / S));
-      out[y * w + x] = Math.max(0.03, own[y * w + x] + fix[c]);
+      let c = Math.min(H - 1, Math.round(y / S)) * W + Math.min(W - 1, Math.round(x / S));
+      const o = own[y * w + x];
+      if (A.turned) {
+        // At an edge the correction for this side of it, not for the other
+        let least = Infinity;
+        for (let j = (y / S) | 0; j <= Math.min(H - 1, ((y / S) | 0) + 1); j++) for (let i = (x / S) | 0; i <= Math.min(W - 1, ((x / S) | 0) + 1); i++) {
+          const e = Math.abs(mineAt(i, j) - o);
+          if (e < least) {
+            least = e;
+            c = j * W + i;
+          }
+        }
+      }
+      out[y * w + x] = Math.max(0.03, o + fix[c]);
     }
   return out;
 }

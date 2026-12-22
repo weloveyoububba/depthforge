@@ -242,10 +242,12 @@ interface Point {
  * Enough spots for every picture: the first `best` groups before the others, and among those the ones seen most often.
  * Hundreds in each picture make the solving slow and hardly any better.
  */
-function enough(groups: number[][], count: number, best: number, most = 150): boolean[] {
+function enough(groups: number[][], count: number, best: number, off: ArrayLike<number>[], most = 150): boolean[] {
   const have = new Int32Array(count);
   const out = new Array<boolean>(groups.length).fill(false);
-  const order = groups.map((_, i) => i).sort((a, b) => Number(b < best) - Number(a < best) || groups[b].length - groups[a].length);
+  // What stays where it is while the item turns, like a shadow, is seen the longest of all: long only counts with firm ground
+  const worth = groups.map((g) => g.length / off[g[0]][g[1]] ** 2);
+  const order = groups.map((_, i) => i).sort((a, b) => Number(b < best) - Number(a < best) || worth[b] - worth[a]);
   for (const i of order) {
     const g = groups[i];
     let need = 0;
@@ -310,6 +312,9 @@ export const mapPairs = (marks: PictureMarks[], pairs: HandPair[], f0: number, c
 /** Where the phone was in some pictures already, to go on from */
 export type Known = Pick<HandTrack, 'placed' | 'R' | 't' | 'f'>;
 
+/** How far a phone's main camera can be from the usual lens, as a share of its focal length */
+const LENS_ROOM = 0.09;
+
 /**
  * @param groups spots of the item, each as picture and mark in turns
  * @param pairs pairs of pictures to begin with, and how the item moved between them. Not needed with `known`
@@ -326,17 +331,19 @@ export async function mapGroups(
   known: Known | null = null,
   best = 0,
   /** Only near enough, for in between: a fraction of the time */
-  rough = false
+  rough = false,
+  /** The lens to begin with, when it is known better than f0 already */
+  begin = known?.f ?? f0
 ): Promise<HandTrack | null> {
   const n = marks.length;
-  let f = known?.f ?? f0;
-  const main = enough(groups, n, best);
+  let f = begin;
+  const offOf = marks.map((m) => m.off ?? new Float32Array(m.xy.length / 2).fill(1));
+  const main = enough(groups, n, best, offOf);
   const points: Point[] = groups.map((obs, i) => ({ x: 0, y: 0, z: 0, ready: false, main: main[i], obs }));
   const seenBy: number[][] = Array.from({ length: n }, () => []);
   points.forEach((p, k) => {
     for (let q = 0; q < p.obs.length; q += 2) seenBy[p.obs[q]].push(k);
   });
-  const offOf = marks.map((m) => m.off ?? new Float32Array(m.xy.length / 2).fill(1));
   const markIn = (p: Point, c: number): number => {
     for (let q = 0; q < p.obs.length; q += 2) if (p.obs[q] === c) return p.obs[q + 1];
     return -1;
@@ -504,7 +511,7 @@ export async function mapGroups(
         const e = missOf(pts[op[i]], oc[i], om[i]);
         s += Math.log1p(e * e);
       }
-      return s;
+      return s + (lens ? 60 * M * Math.max(0, Math.abs(Math.log(f / f0)) - LENS_ROOM) ** 2 : 0);
     };
     let now = cost();
     let damp = 1e-4;
@@ -646,7 +653,10 @@ export async function mapGroups(
           for (let e = 0; e < 6; e++) D[s * 36 + d * 6 + e] += Jc[q + d] * Jc[q + e] + Jc[q + 6 + d] * Jc[q + 6 + e] - (y0 * W[e * 3] + y1 * W[e * 3 + 1] + y2 * W[e * 3 + 2]);
         }
       }
-      const lensPull = lens ? 1 / 0.05 ** 2 : 0;
+      // A plain item with a few wrong spots can look right with a lens no phone has, and be bent out of shape by it
+      const beyond = Math.log(f / f0);
+      const out = Math.abs(beyond) > LENS_ROOM;
+      const lensPull = !lens ? 0 : out ? 60 * M : 1 / 0.05 ** 2;
       const inv: Float64Array[] = [];
       for (let s = 0; s < C; s++) {
         const H = Array.from({ length: 6 }, (_, d) => Float64Array.from({ length: 6 }, (_, e) => D[s * 36 + d * 6 + e] + (d === e ? damp * own[s * 6 + d] + 1e-8 : 0)));
@@ -655,7 +665,7 @@ export async function mapGroups(
       const ffInv = 1 / Math.max(1e-9, ff * (1 + damp) + lensPull);
       for (let i = 0; i < M * 2; i++) tmpO[i] = -r[i];
       reduce(tmpO, g);
-      if (lens) g[N - 1] -= lensPull * Math.log(f / f0);
+      if (lens) g[N - 1] -= lensPull * (out ? beyond - Math.sign(beyond) * LENS_ROOM : beyond);
       const pre = (v: Float64Array, o: Float64Array): void => {
         for (let s = 0; s < C; s++) {
           const m = inv[s];
@@ -782,6 +792,11 @@ export async function mapGroups(
       near[i] = offOf[c][m];
       return m;
     });
+    // The firmer the ground, the more a spot has to say; and the vague ones get no more room to be wrong than others
+    const firm = near.reduce((s, v) => Math.min(s, v), Infinity);
+    const say = near.map((v) => (firm / v) ** 2);
+    const all = say.reduce((s, v) => s + v, 0);
+    for (let i = 0; i < near.length; i++) near[i] = Math.min(near[i], 2 * firm);
     const roll = dice(c * 101 + 7);
     const out: Float64Array[] = [];
     const tol = 5 / f;
@@ -810,19 +825,19 @@ export async function mapGroups(
           const v = (o[3] * X + o[4] * Y + o[5] * Z + o[10]) / z - S[i * 2 + 1];
           const e = (u * u + v * v) / (tol * tol * near[i] * near[i]);
           if (e < 1) {
-            s += 1 - e;
-            h++;
+            s += (1 - e) * say[i];
+            h += say[i];
           }
         }
         if (s > top) {
           top = s;
           best = o.slice();
           hits = h;
-          rounds = Math.min(300, Math.max(15, Math.ceil(Math.log(0.002) / Math.log(1 - Math.max(1e-6, Math.min(0.999, (h / L) ** 3))))));
+          rounds = Math.min(300, Math.max(15, Math.ceil(Math.log(0.002) / Math.log(1 - Math.max(1e-6, Math.min(0.999, (h / all) ** 3))))));
         }
       }
     }
-    if (!best || hits < least || hits < L * SHARE * 0.8) return 0;
+    if (!best || hits < all * SHARE * 0.8) return 0;
     R.set(best.subarray(0, 9), c * 9);
     t.set(best.subarray(9, 12), c * 3);
     // All fitting points together have the last word
@@ -843,7 +858,7 @@ export async function mapGroups(
         const s2 = 1 / (near[i] * near[i]);
         const e = (eu * eu + ev * ev) * s2;
         if (e > 400) continue;
-        const w = s2 / (1 + e / 2);
+        const w = say[i] / (firm * firm) / (1 + e / 2);
         const J = [[k * -xz * Y, k * (Z + xz * X), -k * Y, k, 0, -k * xz], [k * (-Z - yz * Y), k * yz * X, k * X, 0, k, -k * yz]];
         for (let a = 0; a < 2; a++) for (let p = 0; p < 6; p++) {
           for (let q = 0; q < 6; q++) H[p][q] += w * J[a][p] * J[a][q];
@@ -858,10 +873,13 @@ export async function mapGroups(
       if (Math.hypot(...d) < 1e-8) break;
     }
     let good = 0;
+    let share = 0;
     list.forEach((k, i) => {
-      if (missOf(points[k], c, id[i]) < 4) good++;
+      if (missOf(points[k], c, id[i]) * offOf[c][id[i]] >= 4 * near[i]) return;
+      good++;
+      share += say[i];
     });
-    return good >= least && good >= L * SHARE ? good : 0;
+    return good >= least && share >= all * SHARE ? good : 0;
   };
 
   // ------------------------------------------------------------------------------------------------------ building up
@@ -937,7 +955,7 @@ export async function mapGroups(
     if (tried.some((q) => Math.abs(q.a - p.a) < 8 && Math.abs(q.b - p.b) < 8)) continue;
     if (bestMap?.placed[p.a] && bestMap.placed[p.b]) continue;
     tried.push(p);
-    f = f0;
+    f = begin;
     placed.fill(false);
     for (const q of points) q.ready = false;
     R.set([1, 0, 0, 0, 1, 0, 0, 0, 1], p.a * 9);

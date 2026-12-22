@@ -29,7 +29,14 @@ export interface Aligned {
   depth: Float32Array[];
   /** Likewise: the places on it that the outlines fix exactly, where this picture shows them */
   edges: Float32Array[];
+  /** 1 / distance of the shape, n x n as the shadows, 0 beside it: the surface can't be nearer than this */
+  first: Float32Array[];
+  /** Nor farther than this: a little before the line of sight leaves the shape again */
+  last: Float32Array[];
 }
+
+/** The thinnest wall a cup or the like is given, as a share of the item's radius */
+const WALL = 0.067;
 
 /** Turn by a small amount about the world's axes, w: an angle vector */
 function turnBy(w: ArrayLike<number>): number[] {
@@ -432,12 +439,16 @@ export async function alignOutlines(m: AlignInput, onRound: (done: number, all: 
   const spots = edgeSpots(sure, ball.centre, ball.radius);
   const depth: Float32Array[] = [];
   const edges: Float32Array[] = [];
+  const fronts: Float32Array[] = [];
+  const ends: Float32Array[] = [];
   for (const s of now) {
-    const near = depthOf(s, last.pos, last.tri);
+    const near = depthOf(s, last.pos, last.tri, WALL * ball.radius);
     depth.push(near.loose);
     edges.push(edgesIn(s, spots, near.map, ball.radius));
+    fronts.push(near.map);
+    ends.push(near.last);
   }
-  return { placed: now.map((s, i) => ({ position: s.position, rot: s.rot, good: good[i] })), ...ball, depth, edges };
+  return { placed: now.map((s, i) => ({ position: s.position, rot: s.rot, good: good[i] })), ...ball, depth, edges, first: fronts, last: ends };
 }
 
 /** Of the exactly known places those that a picture shows, well spread */
@@ -473,12 +484,14 @@ function edgesIn(s: Shadow, spots: Float32Array, near: Float32Array, radius: num
 }
 
 /** The shape's distance in a loose grid over the item, away from its rim */
-function depthOf(s: Shadow, pos: Float32Array, tri: Uint32Array): { loose: Float32Array; map: Float32Array } {
+function depthOf(s: Shadow, pos: Float32Array, tri: Uint32Array, wall: number): { loose: Float32Array; map: Float32Array; last: Float32Array } {
   const { n } = s;
   const uv = new Float32Array((pos.length / 3) * 3);
   const cast = new Float32Array(n * n);
   castOf(s, pos, tri, uv, cast);
   const near = new Float32Array(n * n);
+  // Where the line of sight first leaves the shape again
+  const last = new Float32Array(n * n);
   for (let t = 0; t < tri.length; t += 3) {
     const a = tri[t] * 3, b = tri[t + 1] * 3, c = tri[t + 2] * 3;
     const x0 = uv[a], y0 = uv[a + 1], x1 = uv[b], y1 = uv[b + 1], x2 = uv[c], y2 = uv[c + 1];
@@ -492,6 +505,7 @@ function depthOf(s: Shadow, pos: Float32Array, tri: Uint32Array): { loose: Float
         if (w0 < 0 || w1 < 0 || w2 < 0) continue;
         const k = w0 / uv[a + 2] + w1 / uv[b + 2] + w2 / uv[c + 2];
         if (k > near[y * n + x]) near[y * n + x] = k;
+        if (area > 0 && k > last[y * n + x]) last[y * n + x] = k;
       }
   }
   const out: number[] = [];
@@ -499,7 +513,11 @@ function depthOf(s: Shadow, pos: Float32Array, tri: Uint32Array): { loose: Float
     const i = y * n + x;
     if (near[i] > 0 && cast[i] > 5 && s.way[i] > 5 * 8) out.push((x + 0.5) / n, (y + 0.5) / n, near[i]);
   }
-  return { loose: Float32Array.from(out), map: near };
+  for (let i = 0; i < last.length; i++) if (last[i] > 0) {
+    const [front, back] = [1 / near[i], 1 / last[i]];
+    last[i] = 1 / Math.max(back - wall, (front + back) / 2);
+  }
+  return { loose: Float32Array.from(out), map: near, last };
 }
 
 /** The smallest ball round the largest connected piece, near enough */

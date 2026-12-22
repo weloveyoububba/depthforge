@@ -1632,6 +1632,30 @@ function isolateItem(
   return { mesh: whole, centre: mid, radius: box.getSize(p).length() / 2, up: floor?.n ?? null };
 }
 
+/**
+ * The way up that sets down an item that was turned by hand, as there was no floor under it: upright or level along the
+ * axis of a round one, and square on a flat side of any other.
+ */
+function setDown(up: THREE.Vector3, axis: [number, number, number] | null, sides: [number, number, number][], box: boolean): THREE.Vector3 {
+  if (axis) {
+    const a = new THREE.Vector3(...axis).normalize();
+    const along = a.dot(up);
+    if (Math.abs(along) > 0.7) return a.multiplyScalar(Math.sign(along));
+    return up.clone().addScaledVector(a, -along).normalize();
+  }
+  let best = up;
+  // A box always stands on one of its sides, anything else only when it nearly does already
+  let most = box ? 0.5 : 0.8;
+  for (const side of sides) {
+    const s = new THREE.Vector3(...side);
+    const d = s.dot(up);
+    if (Math.abs(d) <= most) continue;
+    most = Math.abs(d);
+    best = s.multiplyScalar(Math.sign(d));
+  }
+  return best;
+}
+
 /** Without the crumbs beside the largest piece */
 function mainPiece(tri: Uint32Array, nv: number): Uint32Array {
   const top = Int32Array.from({ length: nv }, (_, i) => i);
@@ -2174,9 +2198,13 @@ export function fuseSurface(
     // Boxes and other things with large flat faces the same way
     if (round === mesh && spot?.turned && frames[0].shadows) {
       const flat = layFlat(mesh, voxel, emptyBy(frames[0].shadows));
-      tell(`flat faces ${flat.faces}${flat.box ? ', a box' : ''}`);
+      tell(`flat faces ${flat.sides.length}${flat.box ? ', a box' : ''}`);
       mesh = flat.skin;
-    } else mesh = round;
+      if (standing) standing = setDown(standing, null, flat.sides, flat.box);
+    } else {
+      if (standing && spot?.turned && 'axis' in round) standing = setDown(standing, round.axis, [], false);
+      mesh = round;
+    }
   }
   const nv = mesh.ghost.length;
   const nt = mesh.tri.length / 3;

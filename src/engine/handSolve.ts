@@ -233,7 +233,7 @@ function compare(A: Sight, B: Sight, track: HandTrack, cx: number, cy: number, r
 }
 
 /** Compares every picture with those that see the item from about the same side: its neighbours, and others from another time */
-function compareAll(input: TurnInput, track: HandTrack, share: number): HandPair[] {
+export function compareAll(input: TurnInput, track: HandTrack, share: number): HandPair[] {
   const all = sights(input, track);
   const { radius } = extent(track);
   const cx = input.width / 2 - 0.5;
@@ -437,37 +437,6 @@ interface Link {
   pair: number;
 }
 
-/** Followed spots that were seen in both stretches. Few where the item was flipped, but found by the AI in one go */
-function carried(laid: Laid, A: HandTrack, B: HandTrack): Link[] {
-  const known = (T: HandTrack) =>
-    T.seen.map((v, c) => {
-      const m = new Map<string, number>();
-      if (T.placed[c]) for (let q = 0; q < v.length; q += 4) m.set(`${v[q]} ${v[q + 1]}`, q);
-      return m;
-    });
-  const ka = known(A);
-  const kb = known(B);
-  const out: Link[] = [];
-  for (const g of laid.followed) {
-    const at = (T: HandTrack, k: Map<string, number>[]): { X: V3; c: number; x: number; y: number; s: number } | null => {
-      for (let q = 0; q < g.length; q += 2) {
-        const c = g[q];
-        const xy = laid.places[c].xy;
-        const e = k[c].get(`${xy[g[q + 1] * 2]} ${xy[g[q + 1] * 2 + 1]}`);
-        if (e === undefined) continue;
-        const v = T.seen[c];
-        const p = v[e + 3] * 3;
-        return { X: [T.points[p], T.points[p + 1], T.points[p + 2]], c, x: v[e], y: v[e + 1], s: T.f * v[e + 2] };
-      }
-      return null;
-    };
-    const a = at(A, ka);
-    const b = a && at(B, kb);
-    if (a && b) out.push({ a: a.X, b: b.X, i: a.c, ix: a.x, iy: a.y, is: a.s, j: b.c, jx: b.x, jy: b.y, js: b.s, pair: -1 - Math.floor(g[0] / 4) });
-  }
-  return out;
-}
-
 /** The places in both stretches of spots the AI carried between picture a, in stretch A, and picture b, in stretch B */
 function linked(input: TurnInput, A: HandTrack, B: HandTrack, a0: number, b0: number, spots: Spot[]): Link[] {
   const out: Link[] = [];
@@ -496,6 +465,17 @@ function linked(input: TurnInput, A: HandTrack, B: HandTrack, a0: number, b0: nu
     if (a && b) out.push({ a: a.X, b: b.X, i: a.c, ix: a.x, iy: a.y, is: a.s, j: b.c, jx: b.x, jy: b.y, js: b.s, pair: -1 });
   }
   return out;
+}
+
+/**
+ * Followed spots that were seen on both sides of a gap between the stretches. Few where the item was flipped, but found by
+ * the AI in one go. The vague ones count here as well: over a few pictures they don't fall behind by much.
+ */
+function carried(input: TurnInput, A: HandTrack, B: HandTrack, spots: Spot[]): Link[] {
+  return gapsOf(input, A, B, LONG).flatMap(({ a, b }, k) => {
+    const near = (s: Spot, T: HandTrack, by: number) => s.at.some((c) => T.placed[c] && Math.abs(c - by) < 16);
+    return linked(input, A, B, a, b, spots.filter((s) => near(s, A, a) && near(s, B, b))).map((l) => ({ ...l, pair: -1 - k }));
+  });
 }
 
 /** Details found again between pictures of the two */
@@ -650,7 +630,7 @@ const FOUND = 0.45;
  * How the item sits in stretch B compared with stretch A. Null when that isn't clear: a stretch that is left out costs a
  * few pictures, but one that is joined the wrong way spoils everything.
  */
-export async function join(input: TurnInput, laid: Laid, A: HandTrack, B: HandTrack, across?: Across): Promise<Joined | null> {
+export async function join(input: TurnInput, every: Spot[], A: HandTrack, B: HandTrack, across?: Across): Promise<Joined | null> {
   const cx = input.width / 2 - 0.5;
   const cy = input.height / 2 - 0.5;
   const name = `${A.placed.indexOf(true)}-${A.placed.lastIndexOf(true)} with ${B.placed.indexOf(true)}-${B.placed.lastIndexOf(true)}`;
@@ -667,7 +647,7 @@ export async function join(input: TurnInput, laid: Laid, A: HandTrack, B: HandTr
   };
   // --- details that show up in both
   const all = [sights(input, A), sights(input, B)];
-  const spots = carried(laid, A, B);
+  const spots = carried(input, A, B, every);
   const edges = gapsOf(input, A, B, NEXT);
   const found: Idea[] = [];
   if (edges.length) {
@@ -730,6 +710,155 @@ export async function join(input: TurnInput, laid: Laid, A: HandTrack, B: HandTr
   const looks = good.filter((r) => r.worth > best.worth * 0.65).map((r) => ({ ...r, look: sameLook(sa, A, sb, r.f, cx, cy) ?? -1 })).sort((p, q) => q.look - p.look);
   tell(`  looks ${looks.map((l) => l.look.toFixed(2)).join(', ')}`);
   return looks[0].look - looks[1].look > 0.15 ? { f: looks[0].f, spots: [], sure: false, worth: looks[0].worth } : null;
+}
+
+/** Two moments that show the same details, and the turn that brings those of b onto those of a: how far it went astray between them */
+interface Closure {
+  a: number;
+  b: number;
+  turn: Float64Array;
+  n: number;
+}
+
+/** Further astray than this it is another side that only looks alike */
+const ASTRAY = 1;
+
+/**
+ * A plain side gives little to go by, and while it goes past the turning can be a little too small in every picture. Within a
+ * full turn that adds up, and what was seen at the beginning comes round in the wrong place. Here such details are found.
+ */
+function closuresOf(input: TurnInput, track: HandTrack): Closure[] {
+  const { radius } = extent(track);
+  const all = sights(input, track);
+  const step = Math.max(1, Math.ceil(all.length / 48));
+  const some: Sight[] = [];
+  for (let i = 0; i < all.length; i += step) some.push(all.slice(i, i + step).reduce((p, q) => (q.marks.n > p.marks.n ? q : p)));
+  const out: Closure[] = [];
+  const roll = dice(some.length * 17 + 3);
+  some.forEach((A, i) => {
+    for (const B of some.slice(i + 1)) {
+      // Too soon after each other to go astray, or too far apart to show the same even if it did
+      if (Math.abs(input.times[B.at] - input.times[A.at]) < 1.5 || dot(A.from, B.from) < 0.2) continue;
+      const m = matchPictureMarks(A.marks, B.marks, Infinity, 0.78);
+      const pa: V3[] = [];
+      const pb: V3[] = [];
+      for (let q = 0; q < m.length; q += 2) {
+        const a = Array.from(A.place.subarray(m[q] * 3, m[q] * 3 + 3)) as V3;
+        const b = Array.from(B.place.subarray(m[q + 1] * 3, m[q + 1] * 3 + 3)) as V3;
+        if (a[0] === a[0] && b[0] === b[0]) pa.push(a), pb.push(b);
+      }
+      if (pa.length < 12) continue;
+      const near = 0.13 * radius;
+      let best: number[] = [];
+      for (let k = 0; k < 150; k++) {
+        const p = [roll(pa.length), roll(pa.length), roll(pa.length)];
+        if (p[0] === p[1] || p[0] === p[2] || p[1] === p[2]) continue;
+        const f = fitOf(p.map((v) => pa[v]), p.map((v) => pb[v]));
+        if (!f || f.size < 0.7 || f.size > 1.4) continue;
+        const fit = pa.flatMap((a, v) => (long(less(put(f, pb[v]), a)) < near ? [v] : []));
+        if (fit.length > best.length) best = fit;
+      }
+      if (best.length < 12 || best.length < pa.length * 0.4) continue;
+      const f = fitOf(best.map((v) => pa[v]), best.map((v) => pb[v]));
+      const spread = f && new Set(best.map((v) => pa[v].map((c) => Math.round(c / (0.12 * radius))).join())).size;
+      if (!f || !spread || spread < 7) continue;
+      out.push({ a: A.at, b: B.at, turn: f.turn, n: best.length });
+    }
+  });
+  return out;
+}
+
+/** The angle of a turn */
+const angleOf = (m: ArrayLike<number>): number => Math.acos(Math.max(-1, Math.min(1, (m[0] + m[4] + m[8] - 1) / 2)));
+
+/** A turn as its axis times its angle, and back */
+function axisOf(m: ArrayLike<number>): V3 {
+  const a = angleOf(m);
+  const k = a < 1e-6 ? 0.5 : a / (2 * Math.sin(a) || 1e-9);
+  return [k * (m[7] - m[5]), k * (m[2] - m[6]), k * (m[3] - m[1])];
+}
+function turnBy(v: V3): Float64Array {
+  const a = long(v);
+  const [x, y, z] = a < 1e-12 ? [0, 0, 1] : v.map((c) => c / a);
+  const c = Math.cos(a), s = Math.sin(a), k = 1 - c;
+  return Float64Array.of(c + x * x * k, x * y * k - z * s, x * z * k + y * s, y * x * k + z * s, c + y * y * k, y * z * k - x * s, z * x * k - y * s, z * y * k + x * s, c + z * z * k);
+}
+/** One turn after the other: a times b, or a times b the other way round */
+const both = (a: ArrayLike<number>, b: ArrayLike<number>, back = false): Float64Array => {
+  const o = new Float64Array(9);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) o[i * 3 + j] += a[i * 3 + k] * (back ? b[j * 3 + k] : b[k * 3 + j]);
+  return o;
+};
+
+/**
+ * Turns the pictures so that details that came round in the wrong place meet again. What is missing is spread over the
+ * pictures between, most of it where there were few firm spots to go by. The item stays where it is in every picture.
+ */
+function closed(input: TurnInput, track: HandTrack, links: Closure[]): HandTrack {
+  const { middle } = extent(track);
+  const row = track.placed.flatMap((v, i) => (v ? [i] : []));
+  const n = row.length;
+  const slot = new Map(row.map((c, i) => [c, i]));
+  // How well each picture is tied to the next
+  const firm = new Float64Array(n);
+  for (const s of input.spots) {
+    const own = s.at.flatMap((c) => (slot.has(c) ? [slot.get(c)!] : []));
+    for (let i = own[0] ?? 0; i < (own[own.length - 1] ?? 0); i++) firm[i] += 1 / s.off ** 2;
+  }
+  const usual = mid(Array.from(firm.subarray(0, n - 1))) || 1;
+  const tie = Array.from(firm, (v) => 40 * Math.max(0.05, v / usual) ** 2);
+  const C = row.map(() => turnBy([0, 0, 0]));
+  for (let round = 0; round < 10; round++) {
+    const A = Array.from({ length: n }, () => new Float64Array(n));
+    const y = Array.from({ length: n }, () => [0, 0, 0]);
+    const add = (i: number, j: number, w: number, r: V3) => {
+      // Wants turn i less turn j to grow by r
+      A[i][i] += w;
+      A[j][j] += w;
+      A[i][j] -= w;
+      A[j][i] -= w;
+      for (let k = 0; k < 3; k++) {
+        y[i][k] += w * r[k];
+        y[j][k] -= w * r[k];
+      }
+    };
+    for (let i = 0; i + 1 < n; i++) add(i, i + 1, tie[i], axisOf(both(C[i + 1], C[i], true)));
+    for (const l of links) {
+      const i = slot.get(l.a)!;
+      const j = slot.get(l.b)!;
+      const off = axisOf(both(both(C[i], l.turn), C[j], true));
+      add(j, i, l.n / (1 + (long(off) / 0.12) ** 2), off);
+    }
+    // One of them stays as it is
+    A[n >> 1][n >> 1] += 1e6;
+    // The table is symmetric, so half the work will do
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const q = A[i][j] / A[i][i];
+        if (!q) continue;
+        for (let k = j; k < n; k++) A[j][k] -= q * A[i][k];
+        for (let k = 0; k < 3; k++) y[j][k] -= q * y[i][k];
+      }
+    }
+    let most = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = i + 1; j < n; j++) if (A[i][j]) for (let k = 0; k < 3; k++) y[i][k] -= A[i][j] * y[j][k];
+      for (let k = 0; k < 3; k++) y[i][k] /= A[i][i];
+      C[i] = both(turnBy(y[i] as V3), C[i]);
+      most = Math.max(most, long(y[i] as V3));
+    }
+    if (most < 2e-3) break;
+  }
+  const R = track.R.slice();
+  const t = track.t.slice();
+  row.forEach((c, i) => {
+    const at = times(R, middle, c * 9);
+    const now = both(R.subarray(c * 9, c * 9 + 9), C[i], true);
+    const then = times(now, middle);
+    R.set(now, c * 9);
+    for (let k = 0; k < 3; k++) t[c * 3 + k] += at[k] - then[k];
+  });
+  return { ...track, R, t };
 }
 
 /** So many pairs of far-apart moments are compared once all stretches are joined */
@@ -807,6 +936,28 @@ export function layOut({ count, spots, detailed }: TurnInput): Laid {
   return { places: xy.map((v, i) => ({ xy: Float32Array.from(v), off: Float32Array.from(off[i]) })), followed, base };
 }
 
+/** So many spots should carry on from every picture to the next. Vague ones are only taken where there are fewer firm ones */
+const CARRY = 100;
+
+/**
+ * The firmest spots, enough of them at every moment. On a smooth part of the item the AI follows light and shade, which stay
+ * behind when the item turns: those spots are not wrong here and there, they all agree on turning too little.
+ */
+function firmOnes(spots: Spot[], count: number): Spot[] {
+  const have = new Int32Array(count);
+  const kept = new Set<Spot>();
+  for (const s of spots.slice().sort((a, b) => a.off - b.off)) {
+    const from = s.at[0];
+    const to = s.at[s.at.length - 1];
+    let use = 0;
+    for (let m = from; m < to; m++) if (have[m] < CARRY) use++;
+    if (use < 4 && use < (to - from) / 4) continue;
+    kept.add(s);
+    for (let m = from; m < to; m++) have[m]++;
+  }
+  return spots.filter((s) => kept.has(s));
+}
+
 /** Stretches over which the spots could be followed, each solved on its own */
 export async function stretchesOf(input: TurnInput, { places, followed }: Laid, say: Say): Promise<HandTrack[]> {
   const { count, width, height } = input;
@@ -825,17 +976,20 @@ export async function stretchesOf(input: TurnInput, { places, followed }: Laid, 
     for (let a = 0; a < count; a += 3)
       for (let b = a + 5; b < Math.min(count, a + 24); b += 3) {
         if (by[a].size < 30 || by[b].size < 30) continue;
-        const m: number[] = [];
+        const all: { u: number; v: number; off: number }[] = [];
         for (const [k, u] of by[a]) {
           const v = by[b].get(k);
-          if (v !== undefined) m.push(u, v);
+          if (v !== undefined) all.push({ u, v, off: places[a].off![u] });
         }
-        if (m.length < 50) continue;
+        if (all.length < 25) continue;
+        // Everything else builds on this pair, so only the firmest spots have a say
+        all.sort((p, q) => p.off - q.off);
+        const m = all.filter((p, i) => i < 25 || p.off < 1.5 * all[0].off).flatMap((p) => [p.u, p.v]);
         const r = checkPair(places[a] as PictureMarks, places[b] as PictureMarks, Int32Array.from(m), f, cx, cy);
         if (r) starts.push({ a, b, ...r });
       }
     if (!starts.length) break;
-    const got = await mapGroups(places, groups, starts, f, cx, cy, (n) => say('Working out how you turned it', (0.6 * (placedIn({ placed: left.map((v) => !v) } as Known) + n)) / count));
+    const got = await mapGroups(places, groups, starts, input.f, cx, cy, (n) => say('Working out how you turned it', (0.6 * (placedIn({ placed: left.map((v) => !v) } as Known) + n)) / count), null, 0, false, f);
     if (!got) break;
     got.placed.forEach((v, i) => {
       if (v) left[i] = false;
@@ -876,6 +1030,8 @@ async function fromDetails(input: TurnInput, say: Say): Promise<HandTrack | null
 
 export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Promise<HandTrack | null> {
   if (!input.spots.length) return fromDetails(input, say);
+  const every = input.spots;
+  input = { ...input, spots: firmOnes(every, input.count) };
   const { detailed, width, height } = input;
   const cx = width / 2 - 0.5;
   const cy = height / 2 - 0.5;
@@ -911,7 +1067,7 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
     const own = (g: number[]) => g.filter((_, q) => known.placed[g[q - (q % 2)]] || !others.some((o) => o.placed[g[q - (q % 2)]]));
     const pairs = compareAll(input, known, share);
     const exact = groupMarks(detailed.map((d) => d.marks), pairs).map((g) => g.map((v, q) => (q % 2 ? v + laid.base[detailed[g[q - 1]].at] : detailed[v].at)));
-    return mapGroups(loose, [...exact, ...laid.followed.map(own).filter((g) => g.length >= 6)], [], known.f, cx, cy, async () => true, known, exact.length, rough);
+    return mapGroups(loose, [...exact, ...laid.followed.map(own).filter((g) => g.length >= 6)], [], input.f, cx, cy, async () => true, known, exact.length, rough);
   };
   /** Two stretches as one, solved together. Null when that doesn't work out */
   const merge = async (A: HandTrack, B: HandTrack, { f: fit, spots }: Joined): Promise<HandTrack | null> => {
@@ -945,7 +1101,7 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
     let pair: [HandTrack, HandTrack] | null = null;
     stretches.forEach((A, i) => {
       for (const B of stretches.slice(i + 1)) {
-        const n = tried.has(A) && tried.has(B) ? 0 : carried(laid, A, B).length;
+        const n = tried.has(A) && tried.has(B) ? 0 : carried(input, A, B, every).length;
         if (n > most) {
           most = n;
           pair = placedIn(A) >= placedIn(B) ? [A, B] : [B, A];
@@ -954,7 +1110,7 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
     });
     if (!pair) break;
     const [A, B] = pair as [HandTrack, HandTrack];
-    const j = await join(input, laid, A, B, across);
+    const j = await join(input, every, A, B, across);
     const one = j?.sure ? await merge(A, B, j) : null;
     if (!one) {
       tried.add(A).add(B);
@@ -990,7 +1146,7 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
       return true;
     };
     for (const s of stretches) {
-      const j = await join(input, laid, whole, s, across);
+      const j = await join(input, every, whole, s, across);
       if (j && !j.sure) maybe.push({ s, j });
       got = Boolean(j?.sure) && (await bring(s, j!));
       if (got) break;
@@ -1000,7 +1156,21 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
     if (!got) break;
   }
 
-  // --- 3. Sides that were shown more than once tie far-apart moments together, so small errors can't add up
+  // --- 3. The classic details are far more exact than the followed spots, which lag behind a little: they put that right
+  for (let round = 0; round < 2; round++) {
+    const links = closuresOf(input, whole);
+    const off = links.filter((l) => l.n >= 14 && angleOf(l.turn) < ASTRAY);
+    const say = (l: Closure[]) => l.reduce((v, k) => v + k.n, 0);
+    // A few degrees are for the exact details to put right
+    const far = off.filter((l) => angleOf(l.turn) > 0.09);
+    if (far.length < 3 || say(far) < 0.3 * say(off)) break;
+    whole = closed(input, whole, off);
+    whole = (await together(whole, 0.15, true)) ?? whole;
+  }
+  // Two parts can give way to each other only slowly, so this is solved to the end
+  for (const share of [0.25, 0.1]) whole = (await together(whole, share, false)) ?? whole;
+
+  // --- 4. Sides that were shown more than once tie far-apart moments together, so small errors can't add up
   if (across) {
     const asks = loopsOf(input, whole);
     const found: Spot[] = [];
@@ -1014,7 +1184,7 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
     add(found);
   }
 
-  // --- 4. The fine work
+  // --- 5. The fine work
   for (const share of [0.06, 0.025]) {
     if (!(await say('Fine-tuning', share > 0.03 ? 0.85 : 0.93))) return null;
     const next = await together(whole, share, share > 0.03);

@@ -45,7 +45,7 @@ export interface Spot {
 }
 
 /** Where to look in every picture: the item always in the middle and always about the same size */
-function views(outlines: (Outline | null)[], sizes: { width: number; height: number }[]): View[] {
+export function views(outlines: (Outline | null)[], sizes: { width: number; height: number }[]): View[] {
   const n = outlines.length;
   // As parts of the picture's long side, because pictures come in two sizes
   const known: { i: number; b: number[] }[] = [];
@@ -77,8 +77,21 @@ function views(outlines: (Outline | null)[], sizes: { width: number; height: num
   });
 }
 
+/** A spot to follow, and how far off it may be found, in pixels of the AI's picture */
+interface Chosen {
+  x: number;
+  y: number;
+  off: number;
+}
+
+/**
+ * How far off a spot may be, from how firmly it stands out. Print, edges and corners go along with the item. A smooth part
+ * has only its shading, and that stays behind when the item turns, as the light does not turn with it.
+ */
+export const vague = (strength: number): number => 0.8 * Math.max(1, Math.min(7, (15000 / Math.max(1, strength)) ** 0.7));
+
 /** Spots well spread over the item: corners first, as they are found most exactly, then plain parts */
-export function choose(rgba: Uint8ClampedArray, on: (x: number, y: number) => boolean, most: number): { x: number; y: number; plain: boolean }[] {
+export function choose(rgba: Uint8ClampedArray, on: (x: number, y: number) => boolean, most: number): Chosen[] {
   const n = SPOT_SIGHT;
   const g = new Float32Array(n * n);
   for (let i = 0; i < g.length; i++) g[i] = 0.3 * rgba[i * 4] + 0.59 * rgba[i * 4 + 1] + 0.11 * rgba[i * 4 + 2];
@@ -112,11 +125,11 @@ export function choose(rgba: Uint8ClampedArray, on: (x: number, y: number) => bo
       if (s > top * 0.004 && s >= score[i - 1] && s > score[i + 1] && s >= score[i - n] && s > score[i + n]) found.push([x, y, s]);
     }
   found.sort((a, b) => b[2] - a[2]);
-  const out: { x: number; y: number; plain: boolean }[] = [];
+  const out: Chosen[] = [];
   const clear = (x: number, y: number, by: number) => out.every((p) => (p.x - x) ** 2 + (p.y - y) ** 2 >= by * by);
-  for (const [x, y] of found) {
+  for (const [x, y, s] of found) {
     if (out.length >= most * 0.75) break;
-    if (clear(x, y, 7)) out.push({ x, y, plain: false });
+    if (clear(x, y, 7)) out.push({ x, y, off: vague(s) });
   }
   // The rest from a loose grid, taken in a mixed but always equal order
   const grid: [number, number][] = [];
@@ -129,7 +142,10 @@ export function choose(rgba: Uint8ClampedArray, on: (x: number, y: number) => bo
   }
   for (const [x, y] of grid) {
     if (out.length >= most) break;
-    if (clear(x, y, 9)) out.push({ x, y, plain: true });
+    if (!clear(x, y, 9)) continue;
+    let s = 0;
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) s = Math.max(s, score[(y + j) * n + x + i]);
+    out.push({ x, y, off: vague(s) });
   }
   return out;
 }
@@ -194,7 +210,7 @@ export function watchSpots(
   const look = views(outlines, sizes);
   const size = 3 * SPOT_SIGHT * SPOT_SIGHT;
   const seen = new Map<number, Float32Array>();
-  const chosen = new Map<number, { x: number; y: number; plain: boolean }[]>();
+  const chosen = new Map<number, Chosen[]>();
   const crisp = new Map<number, number>();
   const used = new Set<number>();
   const feed = new Float32Array(size * SPOT_SPAN);
@@ -255,7 +271,7 @@ export function watchSpots(
     const got = await ask(list, half - 1);
     const out: Spot[] = [];
     got.forEach((way, k) => {
-      const spot: Spot = { at: [], xy: [], off: scale(a) * (list[k].plain ? 1.3 : 0.8) };
+      const spot: Spot = { at: [], xy: [], off: scale(a) * list[k].off };
       const where = new Map<number, [number, number]>();
       way.forEach((p, t) => p.ok && !where.has(ids[t]) && where.set(ids[t], whole(ids[t], p.x, p.y, t < half ? 0 : turn)));
       if (before.filter((i) => where.has(i)).length < 2 || after.filter((i) => where.has(i)).length < 2) return;
@@ -360,8 +376,7 @@ export function watchSpots(
     const out: Spot[] = [];
     for (const [id, runs] of parts) {
       const from = Math.floor(id / 1000);
-      const { plain } = chosen.get(from)![id % 1000];
-      const spot: Spot = { at: [], xy: [], off: scale(from) * (plain ? 1.3 : 0.8) };
+      const spot: Spot = { at: [], xy: [], off: scale(from) * chosen.get(from)![id % 1000].off };
       const first = Math.min(...runs.map((p) => p.from));
       const last = Math.max(...runs.map((p) => p.from)) + SPOT_SPAN;
       for (let i = first; i < last; i++) {
