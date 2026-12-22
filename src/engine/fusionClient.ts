@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { DepthFrame } from '../types/studio';
 import { alignPhotoSetForFusion, type CombinedBuiltGeometryData, type PhotogrammetryReport } from './sceneFusion';
 import { buildPhotoObject, type PhotoObjectInput } from './objectFromPhoto';
+import { applyJoin, type JoinFit } from './scanJoin';
 import type { MeasureRequest, TrackAnswer, TrackRequest } from './scanMeasure';
 import type { RealSize } from './realSize';
 import type { SideView } from './fourSides';
@@ -115,6 +116,27 @@ export async function measureScanInBackground(request: MeasureRequest, onStage: 
     console.warn('Measuring in parallel failed, using one worker:', err);
     return runInWorker({ type: 'measureScan', request }, onStage);
   }
+}
+
+/**
+ * Two scans of one item, set down differently each time, as one set of pictures of the item from all sides.
+ * Null when they don't fit together.
+ */
+export async function joinScansInBackground(first: DepthFrame[], second: DepthFrame[]): Promise<DepthFrame[] | null> {
+  const spotA = first[0]?.scanItem;
+  const spotB = second[0]?.scanItem;
+  if (!spotA || !spotB) return null;
+  // Matching needs only where each picture was taken, its colors and its distances
+  const bare = (frames: DepthFrame[]) =>
+    frames.map((f) => ({ width: f.width, height: f.height, rgb: f.rgb, distance: f.distance, capturePose: f.capturePose }));
+  const fit = await runInWorker<JoinFit | null>({ type: 'joinScans', a: bare(first), spotA, b: bare(second), spotB });
+  if (!fit) return null;
+  let last = performance.now();
+  return applyJoin(first, second, fit, async () => {
+    if (performance.now() - last < 60) return;
+    await rest(0);
+    last = performance.now();
+  });
 }
 
 export async function alignPhotosInBackground(

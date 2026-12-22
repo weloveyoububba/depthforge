@@ -52,8 +52,15 @@ export interface DepthFrame {
   solvedPoints?: Float32Array;
   /** Measured distance of every pixel; replaces rawDepth and its calibration where present */
   distance?: Float32Array;
-  /** A scan made by walking round one thing: where it is and how big */
-  scanItem?: { centre: [number, number, number]; radius: number; up: [number, number, number]; floor: number };
+  /**
+   * A scan made by walking round one thing: where it stands and how big it is.
+   * allSides: two scans joined, seen from below too, so there is no floor to cut it at
+   */
+  scanItem?: { centre: [number, number, number]; radius: number; up: [number, number, number]; floor: number; allSides?: boolean };
+  /** In a joined scan: the floor the item stood on for this picture, below which its camera can say nothing */
+  ground?: { up: [number, number, number]; floor: number };
+  /** In a joined scan: how far each blanked (non-item) pixel saw before meeting something, so empty space still counts. Half size each way */
+  clearTo?: Float32Array;
   /** A scan of a whole place: keep everything, however far */
   wholeRoom?: boolean;
   /** Pixels of the item picked in Focus mode (set on the picture that was tapped) */

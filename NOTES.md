@@ -14,6 +14,15 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-21, owner's Claude, v27: Add the bottom (flip it and scan again)
+- **New:** after a Live Scan of an item, an "Add the bottom" button. Lay the item on its side, scan again, and both scans are joined into one item with no hidden side. If they don't match, the first scan is kept as it was.
+- **How:** `src/engine/scanJoin.ts` (`findJoin` in the worker, `applyJoin` on the page) and `src/engine/surfaceMarks.ts` (matches printed marks, seen as if from in front). Shape gives the candidates, printing adds more, and each scan's cameras then judge the other's points (seen through = wrong; same hue and print = right). Lighting is taken out first, because a bright top becomes a dark side.
+- **Builder:** joined frames carry `ground` (a camera says nothing below its own floor) and `clearTo` (empty space in front of the blanked floor still counts). `scanItem.allSides` = no floor cut, leftover openings closed.
+- **Bug fixed for every scan:** averaging views turned "unknown" pixels into "empty for a long way", which carved. Small gain on items, about 10-15% on the surroundings in the box and jug tests.
+- **Tested (synthetic scenes only):** box, jug and shoe, each scanned twice. Turn off by 0.3 / 1.4 / 0.4 degrees. Error 0.62 / 1.00 / 1.81 % of size. Three pairs of different items refused. Full flow run in the app with the box.
+- **Not tested:** a real iPhone. **Weak:** plain white surfaces (the shoe's sole stays patchy).
+- Triston has stopped working on the app for now, so there is one Claude here again.
+
 ### 2026-12-21 · Owner's Claude · research only (no app change)
 - Added `research/handheld/` (prototype scripts + STATUS.md). SAM 2.1 tiny video segmentation solves the item cut-out (follows the item through a whole hand-held video). Tracking free hand turns is still unreliable (classic SfM and Depth Anything 3 poses both fall short).
 - Owner chose: build **"flip it and scan again"** for Live Scan next (a second pass joined to the first, so the bottom is included), then alternate with hand-held research.

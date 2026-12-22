@@ -48,7 +48,7 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v26';
+const APP_VERSION = 'v27';
 
 const INITIAL_SETTINGS: ReconstructionSettings = {
   viewMode: 'mesh',
@@ -80,6 +80,8 @@ export default function App() {
   const [touchMode, setTouchMode] = useState<TouchControlMode>('orbit');
   const [importOpen, setImportOpen] = useState(false);
   const [liveScanOpen, setLiveScanOpen] = useState(false);
+  /** The finished item scan that the open scanner adds the bottom to */
+  const [flipBase, setFlipBase] = useState<StudioScene | null>(null);
   const [liveScanFrames, setLiveScanFrames] = useState<DepthFrame[]>([]);
   const [liveScanIndex, setLiveScanIndex] = useState(0);
   const liveSensorQuatRef = useRef<THREE.Quaternion | null>(null);
@@ -637,7 +639,8 @@ export default function App() {
     [activeFrame, frameIndex, isCombinedVideoActive, scene, settings]
   );
 
-  const handleStartLiveScan = useCallback(() => {
+  const openScanner = useCallback((base: StudioScene | null) => {
+    setFlipBase(base);
     reconSeqRef.current += 1;
     abortControllerRef.current?.abort();
     lastLoadedSourceRef.current = null;
@@ -650,6 +653,7 @@ export default function App() {
     setLiveScanIndex(0);
     setLiveScanOpen(true);
   }, []);
+  const handleStartLiveScan = useCallback(() => openScanner(null), [openScanner]);
 
   const handleLiveFramesUpdate = useCallback((frames: DepthFrame[], idx: number) => {
     setLiveScanFrames(frames);
@@ -703,11 +707,13 @@ export default function App() {
         const around = built?.aroundDeg ?? 0;
         const lost = outcome.scannedViews - (outcome.followed ?? outcome.scannedViews);
         setNotice(
-          (outcome.kind === 'item'
+          (outcome.allSides
+            ? `Your item from all sides, built from both scans (${finalScene.frames.length} views).`
+            : outcome.kind === 'item'
             ? `Your item, built from ${outcome.followed} pictures.` +
               (around && around < 330 ? ` You went about ${around}° around it, so the rest is filled in.` : '')
             : `The room, built from ${outcome.followed} pictures.`) +
-            (lost > outcome.scannedViews * 0.1 ? ` ${lost} pictures couldn't be placed, often from moving fast or plain walls.` : '')
+            (!outcome.allSides && lost > outcome.scannedViews * 0.1 ? ` ${lost} pictures couldn't be placed, often from moving fast or plain walls.` : '')
         );
         return;
       }
@@ -803,6 +809,9 @@ export default function App() {
     [triggerCameraPreset]
   );
 
+  // A scan of one thing that stood on the floor: turned over and scanned again, it gets its bottom too
+  const spot = scene?.id.startsWith('livescan-') ? scene.frames[0]?.scanItem : undefined;
+  const canAddBottom = Boolean(spot && !spot.allSides && scene!.frames.every((f) => f.distance));
   const livePreviewActive = liveScanOpen && liveScanFrames.length > 0;
   const motionPreviewActive = motionTrackOpen && Boolean(motionPreviewFrame);
   const modalHudActive = liveScanOpen || motionTrackOpen;
@@ -946,6 +955,17 @@ export default function App() {
         </div>
       )}
 
+      {canAddBottom && !modalHudActive && !processing.active && dockCollapsed && (
+        <button
+          type="button"
+          onClick={() => openScanner(scene)}
+          className="pointer-events-auto fixed bottom-[calc(max(0.85rem,env(safe-area-inset-bottom))+72px)] left-1/2 z-20 flex min-h-[44px] -translate-x-1/2 items-center gap-2 rounded-xl border border-cyan-400/40 bg-[#121C25] px-4 text-sm font-medium text-cyan-200 whitespace-nowrap shadow-xl hover:border-cyan-300"
+        >
+          <Scan className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+          <span>Add the bottom</span>
+        </button>
+      )}
+
       {/* Processing Progress Modal (Photo AI Depth or Multi-Frame Video Baking) */}
       {processing.active && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/72 p-4">
@@ -1028,6 +1048,12 @@ export default function App() {
         onCancel={() => {
           setLiveScanOpen(false);
           setLiveScanFrames([]);
+        }}
+        addTo={flipBase}
+        onAddFailed={(why) => {
+          setLiveScanOpen(false);
+          setLiveScanFrames([]);
+          setNotice(why);
         }}
       />
 

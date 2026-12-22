@@ -35,6 +35,8 @@ export interface ScanSolveResult extends FusionGrade {
 }
 
 export interface ScanOutcome extends FusionGrade {
+  /** Two scans of the item were joined, so it was seen from below too */
+  allSides?: boolean;
   scannedViews: number;
   /** Set when the phone was followed through the whole scan */
   kind?: 'item' | 'room';

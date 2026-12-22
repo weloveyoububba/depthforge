@@ -47,6 +47,8 @@ interface FusionView {
   gain: [number, number, number];
   /** x, y, 1/distance triples triangulated from several photos */
   solved?: Float32Array;
+  ground?: DepthFrame['ground'];
+  clearTo?: Float32Array;
 }
 
 const BLOCK = 8;
@@ -70,7 +72,7 @@ const percentile = (values: number[], p: number): number => {
   return values[Math.min(values.length - 1, Math.floor(values.length * p))];
 };
 
-function boxBlurRgb(rgb: Uint8ClampedArray, w: number, h: number, radius: number): Float32Array {
+export function boxBlurRgb(rgb: Uint8ClampedArray | Float32Array, w: number, h: number, radius: number): Float32Array {
   let src = Float32Array.from(rgb);
   let dst = new Float32Array(src.length);
   const pass = (n: number, stride: number, lines: number, lineStride: number) => {
@@ -349,6 +351,8 @@ function prepareView(frame: DepthFrame, settings: FuseSettings): FusionView {
     low: boxBlurRgb(rgb, w, h, Math.max(3, Math.round(Math.max(w, h) / 70))),
     gain: [1, 1, 1],
     solved: frame.solvedPoints,
+    ground: frame.ground,
+    clearTo: frame.clearTo,
   };
 }
 
@@ -516,6 +520,11 @@ function agreeOnDepth(views: FusionView[]): number {
         const ty = fy - y0;
         for (let x = 0; x < w; x++) {
           const i = y * w + x;
+          if (dist[i] > 1e5) {
+            // Unknown stays unknown: moved like the rest it would turn into "empty for a long way" and carve the item
+            out[i] = dist[i];
+            continue;
+          }
           const d = 1 / dist[i];
           const fx = (x / (w - 1)) * (LX - 1);
           const x0 = Math.min(LX - 2, fx | 0);
@@ -648,6 +657,11 @@ function integrate(vol: Volume, views: FusionView[], far: number): void {
       const sy = (h - 1) / (2 * v.tanY);
       const hx = (w - 1) / 2;
       const hy = (h - 1) / 2;
+      // A camera takes what lies just behind a surface for solid. Under the floor the item stood on that is a guess,
+      // and in a joined scan the other pictures really saw that side
+      const g = v.ground;
+      const [gx, gy, gz] = g ? g.up : [0, 0, 0];
+      const deep = g ? g.floor - (cam.x * gx + cam.y * gy + cam.z * gz) : -Infinity;
       let vi = 0;
       for (let k = 0; k < BLOCK; k++) {
         const pz = bz + k * voxel;
@@ -657,6 +671,7 @@ function integrate(vol: Volume, views: FusionView[], far: number): void {
             const pxw = bx + i * voxel;
             const z = -(r[6] * pxw + r[7] * pyw + r[8] * pz);
             if (z < 0.1) continue;
+            if (g && pxw * gx + pyw * gy + pz * gz < deep) continue;
             const u = hx + ((r[0] * pxw + r[1] * pyw + r[2] * pz) / z) * sx;
             const t = hy - ((r[3] * pxw + r[4] * pyw + r[5] * pz) / z) * sy;
             if (u < 1 || t < 1 || u >= w - 2 || t >= h - 2) continue;
@@ -669,6 +684,16 @@ function integrate(vol: Volume, views: FusionView[], far: number): void {
             const cf = conf[near];
             const tr = truncation(z, voxel);
 
+            const open = v.clearTo && dist[near] > 1e5 ? v.clearTo[((near / w) >> 1) * ((w + 1) >> 1) + ((near % w) >> 1)] : 0;
+            if (open > 0) {
+              // Looked past the item here: empty up to what it met, which is not part of the item
+              if (open > z) {
+                const wt = 0.35 / (z * z);
+                acc[vi] += wt * Math.min(1, (open - z) / tr);
+                wei[vi] += wt;
+              }
+              continue;
+            }
             if (cf > 0) {
               const d00 = dist[p];
               const d10 = dist[p + 1];
@@ -1979,12 +2004,18 @@ export function fuseSurface(
       const p = new THREE.Vector3();
       const ok = (i: number) => {
         p.fromArray(pos, i * 3);
-        const h = p.dot(up) - spot.floor;
+        const h = spot.allSides ? Infinity : p.dot(up) - spot.floor;
         return h > above && p.sub(c).addScaledVector(up, -p.dot(up)).length() < spot.radius * 1.1;
       };
       for (let t = 0; t < tri.length; t += 3) if (ok(tri[t]) && ok(tri[t + 1]) && ok(tri[t + 2])) keep.push(tri[t], tri[t + 1], tri[t + 2]);
       if (keep.length > 300) {
-        const cut = cleanMesh({ pos, ghost: mesh.ghost, tri: Uint32Array.from(keep) }, close);
+        // Seen from every side, an item has no real openings left: what remains was hidden against the floor both times
+        const span = (loop: number[]): number => new THREE.Box3().setFromPoints(loop.map((i) => new THREE.Vector3().fromArray(pos, i * 3))).getSize(new THREE.Vector3()).length();
+        const cut = cleanMesh(
+          { pos, ghost: mesh.ghost, tri: Uint32Array.from(keep) },
+          close,
+          spot.allSides ? (loop) => span(loop) < spot.radius * 1.3 : undefined
+        );
         if (cut.tri.length > 300) {
           mesh = cut;
           item = 'isolated';

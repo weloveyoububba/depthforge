@@ -32,7 +32,7 @@ import {
   DEFAULT_FOV_LONG_DEG,
   type PhotogrammetryReport,
 } from '../engine/sceneFusion';
-import { measureScanInBackground, solveScanInBackground, trackScanInBackground } from '../engine/fusionClient';
+import { joinScansInBackground, measureScanInBackground, solveScanInBackground, trackScanInBackground } from '../engine/fusionClient';
 import { buildScan, type Pixels, type ScanShot } from '../engine/scanFlow';
 import { stayAwake } from '../engine/stayAwake';
 import type { ScanOutcome } from '../engine/scanSolver';
@@ -48,6 +48,10 @@ interface LiveScannerProps {
   onLiveFramesUpdate: (frames: DepthFrame[], activeIndex: number) => void;
   onFinishScan: (scene: StudioScene, photogrammetry?: PhotogrammetryReport, outcome?: ScanOutcome) => void | Promise<void>;
   onCancel: () => void;
+  /** A finished scan of an item to add to: the item has been turned over, and this scan supplies the side it stood on */
+  addTo?: StudioScene | null;
+  /** The two scans could not be put together; the first one still stands */
+  onAddFailed?: (why: string) => void;
 }
 
 const MAX_SCAN_FRAMES = 160;
@@ -207,6 +211,8 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
   onLiveFramesUpdate,
   onFinishScan,
   onCancel,
+  addTo = null,
+  onAddFailed,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -1031,6 +1037,38 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
     };
   };
 
+  /** Puts the second scan together with the first: all pictures in one place, none of the floor */
+  const addBottom = async (first: StudioScene, second: StudioScene): Promise<DepthFrame[] | null> => {
+    setJob({ share: 0.9, label: 'Matching the two scans', secondsLeft: null });
+    releaseAi();
+    try {
+      const all = await joinScansInBackground(first.frames, second.frames);
+      if (!all) return null;
+      // Twice the pictures must not take twice the memory: each at 0.7 of the size keeps the total the same
+      const canvas = document.createElement('canvas');
+      const pen = canvas.getContext('2d');
+      if (!pen) return all;
+      pen.imageSmoothingQuality = 'high';
+      for (const f of all) {
+        if (!f.hdTextureUrl) continue;
+        const img = await loadImageElement(f.hdTextureUrl);
+        const k = Math.min(1, 1448 / Math.max(img.naturalWidth, img.naturalHeight));
+        canvas.width = Math.round(img.naturalWidth * k);
+        canvas.height = Math.round(img.naturalHeight * k);
+        pen.drawImage(img, 0, 0, canvas.width, canvas.height);
+        f.hdTextureUrl = await canvasToBlobUrl(canvas, 0.9);
+        f.hdWidth = canvas.width;
+        f.hdHeight = canvas.height;
+        createdBlobUrlsRef.current.add(f.hdTextureUrl);
+      }
+      canvas.width = 0;
+      return all;
+    } catch (err) {
+      console.error('Joining the two scans stopped:', err);
+      return null;
+    }
+  };
+
   const handleFinish = async () => {
     if (isFinalizing) return;
     const myFinishSession = ++sessionIdRef.current;
@@ -1080,6 +1118,22 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
           console.error('New scan method stopped, using the older one:', err);
         }
         if (myFinishSession !== sessionIdRef.current) return;
+        if (addTo) {
+          // Only the full method knows where the item stands, which joining needs; the older one can't help here
+          const all = done && found?.kind === 'item' ? await addBottom(addTo, done) : null;
+          if (myFinishSession !== sessionIdRef.current) return;
+          if (!done || !found || !all) {
+            teardownHardware();
+            onAddFailed?.(
+              done && found?.kind === 'item'
+                ? "Couldn't match the two scans, so your first one is unchanged. Turn the item on its side rather than right over, so both scans share some sides, and try again."
+                : "The second scan didn't work out, so your first one is unchanged. Walk slowly all the way around the item and try again."
+            );
+            return;
+          }
+          done = { ...done, title: addTo.title, frames: all };
+          found = { ...found, allSides: true };
+        }
         if (done && found) {
           revokeUnusedBlobs(new Set(done.frames.map((f) => f.hdTextureUrl!)));
           setJob({ share: 0.93, label: found.kind === 'item' ? 'Building your item' : 'Building the room', secondsLeft: null });
@@ -1450,7 +1504,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
         <div className="flex min-w-0 items-center gap-2.5">
           <Scan className="h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-slate-100">Live Scan</div>
+            <div className="truncate text-sm font-semibold text-slate-100">{addTo ? 'Add the bottom' : 'Live Scan'}</div>
             <div className="truncate text-[11px] text-slate-400">
               {frameCount > 0 && (
                 <>
@@ -1535,7 +1589,9 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
               <span className="text-slate-200">
                 {focusMode && frameCount === 0 && !isScanning && !isFinalizing
                   ? (pick?.note ?? 'Tap the item you want to scan')
-                  : statusNote}
+                  : addTo && frameCount === 0 && !isScanning && !isFinalizing && cameraReady
+                    ? 'Lay the item on its side so the bottom shows, then walk around it again like the first time'
+                    : statusNote}
               </span>
               {engineMode === 'auto' && (
                 <span className="flex items-center gap-2">

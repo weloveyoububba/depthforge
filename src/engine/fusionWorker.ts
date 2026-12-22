@@ -6,6 +6,7 @@ import { gradeFusion, solveScanViews } from './scanSolver';
 import { buildPhotoObject } from './objectFromPhoto';
 import { buildFromSpots } from './photoSides';
 import { fuseSurface } from './surfaceFusion';
+import { findJoin } from './scanJoin';
 import { measureFirst, measureSecond, measureViews, trackAndPlan } from './scanMeasure';
 
 /** Runs the heavy 3D work off the page so the screen keeps responding and progress keeps moving. */
@@ -37,6 +38,8 @@ scope.onmessage = async (event: MessageEvent<any>) => {
       const tick = async (a: number) => (scope.postMessage({ type: 'stage', text: 'view', done: a }), true);
       const value = m.found ? await measureSecond(m.request, m.found, m.only, tick) : await measureFirst(m.request, m.only, tick);
       scope.postMessage({ type: 'done', value });
+    } else if (m.type === 'joinScans') {
+      scope.postMessage({ type: 'done', value: findJoin(m.a, m.spotA, m.b, m.spotB) });
     } else if (m.type === 'alignPhotos') {
       const r = alignPhotoSetForFusion(m.frames, m.depthScale, (done, total, detail) =>
         scope.postMessage({ type: 'stage', text: detail, done, total })
