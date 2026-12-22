@@ -9,6 +9,10 @@ export interface ScanPlan {
   views: number[];
   /** More pictures that only help to measure distance */
   helpers: number[];
+  /** Pictures taken from close by, for print and small shapes, each with the spot it shows */
+  details?: { id: number; at: [number, number, number] }[];
+  /** Pictures from close by that only help to measure those */
+  detailHelpers?: { id: number; at: [number, number, number] }[];
   up: [number, number, number];
 }
 
@@ -20,7 +24,7 @@ export function planScan(
   w: number,
   h: number,
   sharpness: number[],
-  limits: { item: number; room: number; helpers: number },
+  limits: { item: number; room: number; helpers: number; details?: number },
   /** Where the tapped item sits in the first picture, 0 to 1 */
   tapped?: { x: number; y: number }
 ): ScanPlan {
@@ -80,7 +84,11 @@ export function planScan(
       }
     }
     const away = ids.map((i) => P.clone().sub(at[i]));
-    const far = median(away.map((v) => v.length()));
+    let far = median(away.map((v) => v.length()));
+    // Someone who also moved in close: go by the walk round it, not by the close looks
+    const walk = away.map((v) => v.length()).sort((a, b) => a - b);
+    const wide = walk[Math.floor(walk.length * 0.8)];
+    if (far < wide * 0.72) far = median(walk.filter((d) => d > wide * 0.72));
     if (!tapped) {
       const off = median(ids.map((i, k) => Math.hypot(away[k].length() ** 2 - away[k].dot(look[i]) ** 2 > 0 ? Math.sqrt(away[k].length() ** 2 - away[k].dot(look[i]) ** 2) : 0) / Math.max(1e-6, away[k].length())));
       if (off > 0.2) return null;
@@ -197,6 +205,106 @@ export function planScan(
     return { centre: [mid.x, mid.y, mid.z], radius, up: [up.x, up.y, up.z], floor };
   };
 
+  /** Solved points on the item in picture i: x, y in pixels, distance, and where they are */
+  const onItem = (i: number, item: NonNullable<ScanPlan['item']>) => {
+    const s = track.seen[i];
+    const out: { x: number; y: number; z: number; p: THREE.Vector3 }[] = [];
+    const c = new THREE.Vector3(...item.centre);
+    const u = new THREE.Vector3(...item.up);
+    for (let q = 0; q < s.length; q += 3) {
+      const z = 1 / s[q + 2];
+      if (!(z > 0)) continue;
+      const p = new THREE.Vector3(((s[q] - (w - 1) / 2) / f) * z, (((h - 1) / 2 - s[q + 1]) / f) * z, -z).applyQuaternion(track.quaternion[i]).add(at[i]);
+      if (p.distanceTo(c) < item.radius * 1.05 && p.dot(u) > item.floor + item.radius * 0.04) out.push({ x: s[q], y: s[q + 1], z, p });
+    }
+    return out;
+  };
+
+  /** Pictures taken clearly nearer to the item than those of the walk round it, with their distance as a share of the usual one */
+  const closeLooks = (item: NonNullable<ScanPlan['item']>, usual: number[]): Map<number, number> => {
+    const reachOf = (i: number) => {
+      const z = onItem(i, item).map((q) => q.z);
+      return z.length >= 10 ? median(z) : NaN;
+    };
+    const norm = median(usual.map(reachOf).filter((z) => z > 0));
+    const out = new Map<number, number>();
+    if (norm > 0 && usual.length >= 8)
+      for (const i of ids) {
+        const z = reachOf(i);
+        if (z < norm * 0.68) out.set(i, z / norm);
+      }
+    return out;
+  };
+
+  /** The fewest close pictures that together bring the most of the item nearer */
+  const pickDetails = (item: NonNullable<ScanPlan['item']>, near: Map<number, number>, most: number): Pick<ScanPlan, 'details' | 'detailHelpers'> => {
+    if (most < 1 || near.size < 4) return {};
+    const cell = item.radius / 8;
+    const usual = median([...near.keys()].map((i) => sharpness[i])) || 1;
+    // Only a square of each picture is used, so say which one: the start, middle or end of its long side
+    const side = Math.min(w, h);
+    const looks = [...near].flatMap(([id, share]) => {
+      const pts = onItem(id, item);
+      const crisp = Math.min(1.15, 0.2 + 0.8 * (sharpness[id] / usual));
+      const reach = median(pts.map((q) => q.z));
+      return [0, 0.25, 0.5, 0.75, 1].map((along) => {
+        const cx = side / 2 + (w - side) * along;
+        const cy = side / 2 + (h - side) * along;
+        // What sits near the rim counts for less: it would be cut off, or have nothing beside it to be measured with
+        const cells = new Map<string, number>();
+        for (const q of pts) {
+          const say = Math.min(1, (0.5 - Math.max(Math.abs(q.x - cx), Math.abs(q.y - cy)) / side) * 5);
+          const key = q.p.toArray().map((v) => Math.round(v / cell)).join();
+          if (say > 0.2) cells.set(key, Math.max(cells.get(key) ?? 0, say));
+        }
+        const spot = new THREE.Vector3(((cx - w / 2) / f) * reach, ((h / 2 - cy) / f) * reach, -reach).applyQuaternion(track.quaternion[id]).add(at[id]);
+        return { id, share, cells, at: spot.toArray() as [number, number, number], crisp };
+      });
+    });
+    const got = new Map<string, number>();
+    const picked: typeof looks = [];
+    let first = 0;
+    while (picked.length < most) {
+      let best: (typeof looks)[number] | null = null;
+      let top = 0;
+      for (const l of looks) {
+        if (picked.includes(l)) continue;
+        let gain = 0;
+        for (const [c, say] of l.cells) gain += say * Math.max(0, Math.log((got.get(c) ?? 0.85) / l.share));
+        gain *= l.crisp;
+        if (gain > top) {
+          top = gain;
+          best = l;
+        }
+      }
+      first ||= top;
+      if (!best || top < Math.max(1.2, first * 0.12)) break;
+      picked.push(best);
+      for (const [c, say] of best.cells) if (say > 0.6) got.set(c, Math.min(got.get(c) ?? 0.85, best.share));
+    }
+    if (!picked.length) return {};
+    // Pictures from a little to the side of a chosen one, aimed at the same spot, are what its distances are measured with
+    const used = new Set(picked.map((p) => p.id));
+    const beside: { id: number; at: [number, number, number] }[] = [];
+    for (const id of near.keys()) {
+      if (used.has(id)) continue;
+      let best = Infinity;
+      let spot = picked[0].at;
+      for (const p of picked) {
+        const step = at[id].distanceTo(at[p.id]) / Math.max(1e-6, at[p.id].distanceTo(new THREE.Vector3(...p.at)));
+        const off = Math.abs(Math.log(step / 0.15)) + look[id].angleTo(look[p.id]);
+        if (step > 0.04 && step < 0.42 && look[id].angleTo(look[p.id]) < 0.6 && off < best) {
+          best = off;
+          spot = p.at;
+        }
+      }
+      if (best < Infinity) beside.push({ id, at: spot });
+    }
+    const every = Math.max(1, beside.length / 32);
+    const helpers = beside.filter((_, i) => Math.floor(i / every) !== Math.floor((i - 1) / every));
+    return { details: picked.map(({ id, at }) => ({ id, at })), detailHelpers: helpers };
+  };
+
   const item = findItem();
   const ref = median(ids.map((i) => sharpness[i])) || 1;
   const crisp = (i: number) => Math.min(1.15, 0.35 + 0.65 * (sharpness[i] / ref));
@@ -232,14 +340,16 @@ export function planScan(
       const y = (h - 1) / 2 - (f * q.y) / -q.z;
       return x > r && y > r && x < w - r && y < h - r;
     };
-    let pool = ids.filter((i) => whole(i, 0.85));
-    if (pool.length < ids.length * 0.4) pool = ids.filter((i) => whole(i, 0.5));
-    if (pool.length < 6) pool = ids;
+    const near = closeLooks(item, ids.filter((i) => whole(i, 0.85)));
+    const round = ids.filter((i) => !near.has(i));
+    let pool = round.filter((i) => whole(i, 0.85));
+    if (pool.length < round.length * 0.4) pool = round.filter((i) => whole(i, 0.5));
+    if (pool.length < 6) pool = round;
     const from = new Map(pool.map((i) => [i, at[i].clone().sub(P).normalize()]));
     const views = spread(pool, (a, b) => from.get(a)!.angleTo(from.get(b)!), limits.item, 0.09);
     const rest = pool.filter((i) => !views.includes(i));
     const helpers = spread(rest, (a, b) => from.get(a)!.angleTo(from.get(b)!), limits.helpers, 0.02);
-    return { item, views, helpers, up: item.up };
+    return { item, views, helpers, ...pickDetails(item, near, limits.details ?? 0), up: item.up };
   }
   const apart = (a: number, b: number) => look[a].angleTo(look[b]) + at[a].distanceTo(at[b]) / Math.max(1e-6, reach);
   return { item: null, views: spread(ids, apart, limits.room, 0.12), helpers: [], up: [up.x, up.y, up.z] };

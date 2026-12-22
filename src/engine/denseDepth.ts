@@ -14,7 +14,14 @@ export interface PosedPicture {
   pos: [number, number, number];
   /** Focal length in pixels */
   f: number;
+  /** Taken from close by */
+  detail?: boolean;
 }
+
+// How little contrast already counts as something to measure with, and how strongly neighbours are held together.
+// The keen setting brings out raised print from close by. From farther off it follows picture noise: it ate dark corners
+const STEADY = { faint: 25, hold: 1, least: 8, passes: 4 };
+const KEEN = { faint: 2, hold: 0.4, least: 1, passes: 2 };
 
 const LABELS = 21;
 const MID = (LABELS - 1) / 2;
@@ -58,6 +65,7 @@ export function measureDepth(
   some.sort((a, b) => a - b);
   const z0 = 1 / Math.max(1e-3, some[some.length >> 1]);
   const R = own.rot;
+  const { faint, hold, least, passes } = own.detail ? KEEN : STEADY;
   const ocx = (w - 1) / 2;
   const ocy = (h - 1) / 2;
   const ow = w;
@@ -108,7 +116,7 @@ export function measureDepth(
   const firm = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const v = Math.max(0, sAA[i] - (sA[i] * sA[i]) / n) / n;
-    firm[i] = v / (v + 25);
+    firm[i] = v / (v + faint);
     sAA[i] = v * n;
   }
 
@@ -168,7 +176,7 @@ export function measureDepth(
           continue;
         }
         const vb = sBB[i] - (sB[i] * sB[i]) / n;
-        const c = (sAB[i] - (sA[i] * sB[i]) / n) / Math.sqrt((sAA[i] + 8) * (Math.max(0, vb) + 8));
+        const c = (sAB[i] - (sA[i] * sB[i]) / n) / Math.sqrt((sAA[i] + least) * (Math.max(0, vb) + least));
         all[i * m + q] = 1 - c;
       }
     }
@@ -219,8 +227,8 @@ export function measureDepth(
         }
         const jump = Math.abs(D[i] - D[j]) / Math.max(1e-4, D[i]);
         const ease = 1 / (1 + (jump / 0.02) ** 2);
-        const P1 = 0.015 + 0.05 * ease;
-        const P2 = 0.05 + 0.4 * ease;
+        const P1 = hold * (0.015 + 0.05 * ease);
+        const P2 = hold * (0.05 + 0.4 * ease);
         for (let l = 0; l < LABELS; l++) {
           let v = was[l];
           if (l > 0 && was[l - 1] + P1 < v) v = was[l - 1] + P1;
@@ -250,7 +258,7 @@ export function measureDepth(
     const c = cost[at + best];
     trust[i] = firm[i] > 0.05 ? (firm[i] * Math.max(0.02, 1 - (c / firm[i]) * 2) + 0.01) * (best > 0 && best < LABELS - 1 ? 1 : 0.1) : 0.01;
   }
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     const out = new Float32Array(N);
     const g = pass < 2 ? 1 : 2;
     for (let y = 0; y < H; y++)

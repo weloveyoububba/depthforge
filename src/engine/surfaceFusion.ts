@@ -51,8 +51,12 @@ interface FusionView {
   solved?: Float32Array;
   ground?: DepthFrame['ground'];
   clearTo?: Float32Array;
+  /** Taken from close by: measured several times finer than the others */
+  detail?: boolean;
 }
 
+/** How much more a picture from close by counts than one from the walk round the item */
+const CLOSE_SAY = 5;
 const BLOCK = 8;
 const BLOCK3 = BLOCK * BLOCK * BLOCK;
 const MAX_BLOCKS = 13000;
@@ -355,6 +359,7 @@ function prepareView(frame: DepthFrame, settings: FuseSettings): FusionView {
     solved: frame.solvedPoints,
     ground: frame.ground,
     clearTo: frame.clearTo,
+    detail: frame.detail,
   };
 }
 
@@ -441,6 +446,8 @@ function agreeOnDepth(views: FusionView[]): number {
         const B = views[b];
         // Only neighbours: from the far side, the back of an object is not a correction to its front
         if (A.r[6] * B.r[6] + A.r[7] * B.r[7] + A.r[8] * B.r[8] < 0.6) continue;
+        // A picture from close by knows better: the others come to it, not the other way round
+        const say = A.detail === B.detail ? 1 : B.detail ? CLOSE_SAY : 1 / CLOSE_SAY;
         // Splat B's surface into A
         for (let y = 3; y < B.h - 3; y += 3)
           for (let x = 3; x < B.w - 3; x += 3) {
@@ -466,7 +473,7 @@ function agreeOnDepth(views: FusionView[]): number {
             if (Math.abs(dist[p + 2] - own) > own * EDGE_STEP || Math.abs(dist[p + 2 * w] - own) > own * EDGE_STEP)
               continue;
             if (((x + y) & 7) === 0) gaps.push(Math.abs(rel));
-            const wt = 1 / (1 + (rel / 0.035) ** 2);
+            const wt = say / (1 + (rel / 0.035) ** 2);
             const fx = (u / (w - 1)) * (LX - 1);
             const fy = (v / (h - 1)) * (LY - 1);
             const fd = Math.max(0, Math.min(LD - 1.001, ((1 / own - lo) / span) * (LD - 1)));
@@ -664,6 +671,7 @@ function integrate(vol: Volume, views: FusionView[], far: number): void {
       const g = v.ground;
       const [gx, gy, gz] = g ? g.up : [0, 0, 0];
       const deep = g ? g.floor - (cam.x * gx + cam.y * gy + cam.z * gz) : -Infinity;
+      const finer = v.detail ? CLOSE_SAY : 1;
       let vi = 0;
       for (let k = 0; k < BLOCK; k++) {
         const pz = bz + k * voxel;
@@ -709,7 +717,7 @@ function integrate(vol: Volume, views: FusionView[], far: number): void {
               const sdf = (d - z) * Math.max(0.3, cf);
               if (sdf > -tr) {
                 const carve = sdf > tr;
-                const wt = ((cf * cf) / (z * z)) * (carve ? 0.35 : 1);
+                const wt = ((cf * cf) / (z * z)) * (carve ? 0.35 : finer);
                 acc[vi] += wt * (carve ? 1 : sdf / tr);
                 wei[vi] += wt;
                 continue;
@@ -1676,6 +1684,71 @@ function smoothMesh(mesh: RawMesh, iterations: number): void {
   for (let k = 0; k < 8; k++) relax(0.5, true);
 }
 
+/**
+ * Plain surfaces give the pictures nothing to be matched by, and come out like gravel. Gravel is rough everywhere, while an
+ * edge or raised print is a clean line with calm surface beside it: only the gravel is smoothed.
+ */
+function calmGravel(mesh: RawMesh): void {
+  const { pos, tri } = mesh;
+  const nv = mesh.ghost.length;
+  const nt = tri.length / 3;
+  const face = new Float32Array(nt * 3);
+  for (let t = 0; t < nt; t++) {
+    const [a, b, c] = [tri[t * 3] * 3, tri[t * 3 + 1] * 3, tri[t * 3 + 2] * 3];
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    const l = Math.hypot(n[0], n[1], n[2]) || 1;
+    for (let k = 0; k < 3; k++) face[t * 3 + k] = n[k] / l;
+  }
+  // How far the faces round each spot point different ways
+  const mean = new Float32Array(nv * 3);
+  const cnt = new Float32Array(nv);
+  for (let t = 0; t < nt; t++)
+    for (let e = 0; e < 3; e++) {
+      const i = tri[t * 3 + e];
+      cnt[i]++;
+      for (let k = 0; k < 3; k++) mean[i * 3 + k] += face[t * 3 + k];
+    }
+  let rough = new Float32Array(nv);
+  for (let i = 0; i < nv; i++) if (cnt[i]) rough[i] = 1 - Math.hypot(mean[i * 3], mean[i * 3 + 1], mean[i * 3 + 2]) / cnt[i];
+  const spread = (src: Float32Array): Float32Array<ArrayBuffer> => {
+    const sum = new Float32Array(nv);
+    const n = new Float32Array(nv);
+    for (let t = 0; t < tri.length; t += 3)
+      for (let e = 0; e < 3; e++) {
+        const a = tri[t + e], b = tri[t + ((e + 1) % 3)];
+        sum[a] += src[b];
+        sum[b] += src[a];
+        n[a]++;
+        n[b]++;
+      }
+    return sum.map((v, i) => (n[i] ? (v / n[i] + src[i]) / 2 : src[i]));
+  };
+  // A line of edge is thinned out by the calm around it, gravel is not. Square root so a few spikes do not make a patch
+  rough = rough.map((v) => Math.sqrt(Math.max(0, v)));
+  for (let k = 0; k < 14; k++) rough = spread(rough);
+  const much = rough.map((v, i) => (mesh.ghost[i] === CAP ? 0 : Math.max(0, Math.min(1, (v - 0.06) / 0.08))));
+  const sum = new Float32Array(nv * 3);
+  for (let round = 0; round < 240; round++) {
+    // One step in and a slightly bigger one out, so it gets smoother without getting smaller
+    const step = round % 2 ? -0.51 : 0.5;
+    sum.fill(0);
+    cnt.fill(0);
+    for (let t = 0; t < tri.length; t += 3)
+      for (let e = 0; e < 3; e++) {
+        const a = tri[t + e], b = tri[t + ((e + 1) % 3)];
+        for (let k = 0; k < 3; k++) {
+          sum[a * 3 + k] += pos[b * 3 + k];
+          sum[b * 3 + k] += pos[a * 3 + k];
+        }
+        cnt[a]++;
+        cnt[b]++;
+      }
+    for (let i = 0; i < nv; i++) if (much[i] > 0 && cnt[i]) for (let k = 0; k < 3; k++) pos[i * 3 + k] += much[i] * step * (sum[i * 3 + k] / cnt[i] - pos[i * 3 + k]);
+  }
+}
+
 function vertexNormals(pos: Float32Array, tri: Uint32Array): Float32Array {
   const nor = new Float32Array(pos.length);
   for (let t = 0; t < tri.length; t += 3) {
@@ -2025,7 +2098,7 @@ export function fuseSurface(
   if (!mesh) {
     // Round a scanned thing, show it on a patch of the floor it stands on
     mesh = spot
-      ? build(Math.max(0.0035, spot.radius / 60), { centre: new THREE.Vector3(...spot.centre), radius: spot.radius * 1.25 })
+      ? build(Math.max(0.0035, spot.radius / (views.some((v) => v.detail) ? 85 : 60)), { centre: new THREE.Vector3(...spot.centre), radius: spot.radius * 1.25 })
       : build(voxel);
     if (!mesh) return empty();
     if (spot && settings.itemOnly !== false) {
@@ -2059,6 +2132,7 @@ export function fuseSurface(
     if (settings.trimBackground !== false && !spot && !room) mesh = cleanMesh(trimBackground(mesh, views, focus, voxel), close);
   }
   // Bottles, cups and balls: take the scan's bumps out of what is really round
+  if (item === 'isolated') calmGravel(mesh);
   if (item === 'isolated') mesh = smoothRound(mesh, voxel, views, (standing ?? upGuess).toArray());
   const nv = mesh.ghost.length;
   const nt = mesh.tri.length / 3;
@@ -2123,6 +2197,15 @@ export function fuseSurface(
     return (img[p] * (1 - fx) + img[p + 3] * fx) * (1 - fy) + (img[q] * (1 - fx) + img[q + 3] * fx) * fy;
   };
 
+  // A picture from close by shows the same print over more pixels, so it is judged in bigger steps to compare fairly
+  const density = views.map((v) => {
+    const z: number[] = [];
+    for (let y = v.h >> 2; y < (v.h * 3) >> 2; y += 8) for (let x = v.w >> 2; x < (v.w * 3) >> 2; x += 8) if (v.dist[y * v.w + x] < 1e5) z.push(v.dist[y * v.w + x]);
+    return z.length ? v.w / v.tanX / percentile(z, 0.4) : 0;
+  });
+  const usualDensity = percentile(density.filter((d, k) => d > 0 && !frames[k].detail), 0.5);
+  const zoom = density.map((d, k) => (frames[k].detail && usualDensity > 0 ? Math.max(1, Math.min(4, Math.round(d / usualDensity))) : 1));
+
   // Color of every vertex in every photo, a little softened so noise and small shifts cancel
   const tone = new Uint8Array(nv * nViews * 3);
   for (let k = 0; k < nViews; k++) {
@@ -2130,11 +2213,12 @@ export function fuseSurface(
     for (let i = 0; i < nv; i++) {
       const q = k * nv + i;
       if (!(vw[q] > 0)) continue;
-      const x = Math.max(2, Math.min(w - 3, Math.round(vu[q])));
-      const y = Math.max(2, Math.min(h - 3, Math.round(vv[q])));
+      const s = zoom[k];
+      const x = Math.max(2 * s, Math.min(w - 1 - 2 * s, Math.round(vu[q])));
+      const y = Math.max(2 * s, Math.min(h - 1 - 2 * s, Math.round(vv[q])));
       for (let c = 0; c < 3; c++) {
         let sum = 0;
-        for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) sum += rgb[((y + b) * w + x + a) * 3 + c];
+        for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) sum += rgb[((y + b * s) * w + x + a * s) * 3 + c];
         tone[q * 3 + c] = sum / 25;
       }
     }
@@ -2276,12 +2360,13 @@ export function fuseSurface(
           if (!(vw[q] > 0)) continue;
           const { rgb, w, gain } = views[k];
           const p = (Math.round(vv[q]) * w + Math.round(vu[q])) * 3 + 1;
-          if (p < w * 6 || p > rgb.length - w * 6) continue;
+          const s = zoom[k] * 3;
+          if (p < w * 2 * s || p > rgb.length - w * 2 * s) continue;
           let e = 0;
           for (let b = -1; b <= 1; b++)
             for (let a = -1; a <= 1; a++) {
-              const o = p + (b * w + a) * 3;
-              e += (rgb[o + 3] - rgb[o - 3]) ** 2 + (rgb[o + w * 3] - rgb[o - w * 3]) ** 2;
+              const o = p + (b * w + a) * s;
+              e += (rgb[o + s] - rgb[o - s]) ** 2 + (rgb[o + w * s] - rgb[o - w * s]) ** 2;
             }
           contrast[k] = Math.log(Math.sqrt(e / 18) * gain[1] + 2) - crisp[k];
           ws += vw[q];

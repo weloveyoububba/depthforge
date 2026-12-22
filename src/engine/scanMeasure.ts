@@ -13,7 +13,7 @@ export interface TrackRequest {
   quats: ([number, number, number, number] | null)[];
   /** The AI's nearness for some of the pictures */
   nears: [number, Float32Array][];
-  limits: { item: number; room: number; helpers: number };
+  limits: { item: number; room: number; helpers: number; details?: number };
   tapped?: { x: number; y: number };
   fov: number;
 }
@@ -77,6 +77,8 @@ export async function trackAndPlan(m: TrackRequest, onStage: (text: string) => P
         up: plan.item.up,
         floor: plan.item.floor * k,
       },
+      details: plan.details?.map((d) => ({ id: d.id, at: d.at.map((v) => v * k) as [number, number, number] })),
+      detailHelpers: plan.detailHelpers?.map((d) => ({ id: d.id, at: d.at.map((v) => v * k) as [number, number, number] })),
     };
   }
   return {
@@ -104,6 +106,8 @@ export interface MeasureView {
   dots: Float32Array;
   /** 0 where the picture has nothing to show */
   valid?: Uint8Array;
+  /** Taken from close by */
+  detail?: boolean;
 }
 
 export interface MeasureRequest {
@@ -154,7 +158,7 @@ function preparePictures(m: MeasureRequest): { cams: PosedPicture[]; extra: Pose
   const cams = m.views.map((v) => {
     const gray = new Float32Array(w * h);
     for (let i = 0; i < gray.length; i++) gray[i] = 0.3 * v.rgb[i * 3] + 0.59 * v.rgb[i * 3 + 1] + 0.11 * v.rgb[i * 3 + 2];
-    return posed(soft(gray, w, h), v.position, v.quat, v.f);
+    return { ...posed(soft(gray, w, h), v.position, v.quat, v.f), detail: v.detail };
   });
   const extra = m.helpers.map((v) => posed(soft(Float32Array.from(v.gray), w, h), v.position, v.quat, v.f));
   return { cams, extra };

@@ -10,10 +10,17 @@ Claim an area here before you start, and remove your line when you finish.
 | Owner's Claude | Live Scan quality and tracking: `scanFlow.ts`, `scanTrack.ts`, `scanPlan.ts`, `scanMeasure.ts`, `denseDepth.ts`, `surfaceFusion.ts`, `LiveScanner.tsx` | 2026-12-20 | ongoing |
 | Owner's Claude | New hand-held "turn it in my hand" scan (new `handScan.ts` and related files) | 2026-12-20 | prototyping, not in the app yet |
 | Owner's Claude | 4/8-photo builder: `fourSides*.ts`, `sideDepth.ts`, `sidePaint.ts` | 2026-12-20 | ongoing (optional top photo next) |
-| Owner's Claude | Close-up detail in Live Scan (text, logos, relief): `scanPlan.ts`, `scanFlow.ts`, `surfaceFusion.ts`, `LiveScanner.tsx` | 2026-12-21 | started |
 | Triston's Claude | *(claim something here)* | | |
 
 ## Log (newest first)
+
+### 2026-12-21, owner's Claude, v31: close-up detail (print, logos, relief)
+- **What:** after walking round an item, move in close and pass slowly over it. The scanner says so once the circle is full.
+- **How:** `scanPlan.ts` (`closeLooks`, `pickDetails`) picks up to 9 squares from pictures taken clearly nearer, plus helpers. `scanFlow.ts` (`aimClose`) cuts them out, frames get `detail: true`. `denseDepth.ts` measures those with the KEEN setting. `surfaceFusion.ts` gives them more say and uses a finer grid when there are any.
+- **`calmGravel`** in `surfaceFusion.ts`: smooths plain areas that come out like gravel, on every isolated item. Edges and relief stay.
+- **Know:** KEEN on all pictures halved the error on the synthetic jug (1.57 -> 0.68 %), but ate the dark corners of the owner's real chip bag. So normal pictures keep STEADY. Worth another look.
+- **Tested:** a made-up box with 2.2 mm print (match with the real print 0.24 -> 0.81) and a 3 mm raised badge (0.40 -> 0.81); real chip bag still whole, no open edges. One full in-app run, done just before KEEN was limited to close-ups.
+- **Not tested:** a real iPhone, or a real scan with close-ups. **Weak:** plain handles and caps; shallow logos on round items are still flattened by `roundShapes.ts`.
 
 ### 2026-12-21, owner's Claude, v30: round things come out round
 - **New `src/engine/roundShapes.ts`** (`smoothRound`, called in `surfaceFusion.ts` for isolated items): finds the axis and outline of a bottle, cup or ball and lays its lumpy skin on that smooth turned shape. The size is the typical surface level, so single spikes don't count.

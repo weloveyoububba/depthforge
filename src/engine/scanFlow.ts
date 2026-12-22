@@ -112,6 +112,20 @@ export function aim(position: [number, number, number], quat: THREE.Quaternion, 
   return { position, quat: q, tan: Math.tan(a) * 1.06 };
 }
 
+/** From close by, only part of the item fits in the picture: as much of it as makes a square, round the spot it shows */
+export function aimClose(position: [number, number, number], quat: THREE.Quaternion, at: THREE.Vector3, tanX: number, tanY: number, item: { centre: THREE.Vector3; radius: number }): CloseUp {
+  const from = new THREE.Vector3(...position);
+  const back = quat.clone().invert();
+  const all = Math.tan(Math.asin(Math.min(0.85, item.radius / Math.max(1e-6, item.centre.distanceTo(from))))) * 1.06;
+  const tan = Math.min(tanX, tanY, all) * 0.97;
+  const to = at.clone().sub(from).applyQuaternion(back);
+  const z = Math.max(1e-6, -to.z);
+  const inside = (v: number, t: number) => Math.max(tan - t, Math.min(t - tan, v));
+  const dir = new THREE.Vector3(inside(to.x / z, tanX), inside(to.y / z, tanY), -1).applyQuaternion(quat).normalize();
+  const look = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
+  return { position, quat: new THREE.Quaternion().setFromUnitVectors(look, dir).multiply(quat).normalize(), tan };
+}
+
 export function cutOut(p: Pixels, quat: THREE.Quaternion, tanLong: number, c: CloseUp, size: number, valid?: Uint8Array): Pixels {
   const out = new Uint8ClampedArray(size * size * 4);
   const R = new THREE.Matrix4().makeRotationFromQuaternion(quat.clone().invert().multiply(c.quat)).elements;
@@ -235,7 +249,7 @@ export async function buildScan(
       grays: shots.map((s) => s.gray),
       quats: shots.map((s) => (s.quat ? [s.quat.x, s.quat.y, s.quat.z, s.quat.w] : null)),
       nears,
-      limits: { item: fast ? 28 : 20, room: fast ? 36 : 24, helpers: 44 },
+      limits: { item: fast ? 28 : 20, room: fast ? 36 : 24, helpers: 44, details: fast ? 9 : 6 },
       tapped,
       fov: DEFAULT_FOV_LONG_DEG,
     },
@@ -262,10 +276,18 @@ export async function buildScan(
     const size = 448;
     const centre = new THREE.Vector3(...item.centre);
     request.w = request.h = size;
-    for (const [k, i] of views.entries()) {
-      onStep(3, `Close-up ${k + 1} of ${views.length}`, k / views.length);
+    const framed = (i: number, p: Pixels, spot?: [number, number, number]): CloseUp => {
+      const long = Math.max(p.width, p.height);
+      return spot
+        ? aimClose(track.positions[i], quatOf(i), new THREE.Vector3(...spot), (tanLong * p.width) / long, (tanLong * p.height) / long, { centre, radius: item.radius })
+        : aim(track.positions[i], quatOf(i), centre, item.radius);
+    };
+    const whole = (id: number): { id: number; at?: [number, number, number] } => ({ id });
+    const wanted = [...views.map(whole), ...(track.plan.details ?? [])];
+    for (const [k, { id: i, at }] of wanted.entries()) {
+      onStep(3, `Close-up ${k + 1} of ${wanted.length}`, k / wanted.length);
       const p = await shots[i].load();
-      const c = aim(track.positions[i], quatOf(i), centre, item.radius);
+      const c = framed(i, p, at);
       // As many pixels as the original really has there, no more
       const real = ((Math.max(p.width, p.height) / 2) * c.tan * 2) / tanLong;
       const T = Math.max(512, Math.min(1024, Math.round((real * 1.15) / 64) * 64));
@@ -294,8 +316,10 @@ export async function buildScan(
       }
       const url = await tools.keep(big);
       const q: [number, number, number, number] = [c.quat.x, c.quat.y, c.quat.z, c.quat.w];
-      const view: MeasureView = { near, rgb, position: track.positions[i], quat: q, f, dots: Float32Array.from(dots), valid };
-      made.push({ view, frame: asFrame(size, size, rgb, shots[i].time, view, (Math.atan(c.tan) * 360) / Math.PI, url, T, T) });
+      const view: MeasureView = { near, rgb, position: track.positions[i], quat: q, f, dots: Float32Array.from(dots), valid, detail: Boolean(at) };
+      const frame = asFrame(size, size, rgb, shots[i].time, view, (Math.atan(c.tan) * 360) / Math.PI, url, T, T);
+      if (at) frame.detail = true;
+      made.push({ view, frame });
       await breathe();
     }
     if (tools.aiTogether && waiting.length) {
@@ -314,11 +338,11 @@ export async function buildScan(
       for (let k = made.length - 1; k >= 0; k--) if (made[k].view.near.length === 0) made.splice(k, 1);
       for (const m of made) m.frame.rawDepth = m.view.near;
     }
-    for (const [k, i] of helpers.entries()) {
+    for (const [k, { id: i, at }] of [...helpers.map(whole), ...(track.plan.detailHelpers ?? [])].entries()) {
       if (k % 6 === 0) onStep(3, 'Gathering more angles', 1);
-      const c = aim(track.positions[i], quatOf(i), centre, item.radius);
       const p = await shots[i].load();
       if (stopped()) return null;
+      const c = framed(i, p, at);
       const g = toGray(shrink(cutOut(p, quatOf(i), tanLong, c, size), size, size));
       request.helpers.push({ gray: g, position: track.positions[i], quat: [c.quat.x, c.quat.y, c.quat.z, c.quat.w], f: (size - 1) / 2 / c.tan });
       await breathe();
@@ -374,7 +398,7 @@ export async function buildScan(
     let most = 0;
     let mask: FocusMask | null = null;
     frames.forEach((fr, i) => {
-      const m = markItem(fr, item);
+      const m = fr.detail ? null : markItem(fr, item);
       if (m && m.count > most) {
         most = m.count;
         best = i;

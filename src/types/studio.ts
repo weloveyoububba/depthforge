@@ -57,6 +57,8 @@ export interface DepthFrame {
    * allSides: two scans joined, seen from below too, so there is no floor to cut it at
    */
   scanItem?: { centre: [number, number, number]; radius: number; up: [number, number, number]; floor: number; allSides?: boolean };
+  /** Taken from close by, for print and small shapes: shows only part of the item, but sharper than the others */
+  detail?: boolean;
   /** In a joined scan: the floor the item stood on for this picture, below which its camera can say nothing */
   ground?: { up: [number, number, number]; floor: number };
   /** In a joined scan: how far each blanked (non-item) pixel saw before meeting something, so empty space still counts. Half size each way */

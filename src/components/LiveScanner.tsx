@@ -700,7 +700,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
 
       setStatusNote(
         sides.filter(Boolean).length >= SLICES - 1
-          ? 'All the way round. Tap Finish, or go round again higher or lower for more detail'
+          ? 'All the way round. For print, logos or small shapes, move in close and pass slowly over them. Then tap Finish'
           : all.length < 8
             ? `${all.length} pictures. Walk slowly`
             : heading !== null

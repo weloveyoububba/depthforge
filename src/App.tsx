@@ -54,7 +54,7 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v30';
+const APP_VERSION = 'v31';
 
 const INITIAL_SETTINGS: ReconstructionSettings = {
   viewMode: 'mesh',
