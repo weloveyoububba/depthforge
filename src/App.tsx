@@ -38,8 +38,10 @@ import {
   exportCombinedSceneToPLY,
   exportFrameToOBJ,
   exportFrameToPLY,
+  exportItemToSolidSTL,
 } from './engine/exporters';
 import { buildSurfaceInBackground } from './engine/fusionClient';
+import { preferredUnit, toUnit } from './engine/realSize';
 import { makeObject, pictureFrom } from './engine/photoObjectFlow';
 import { FourSidePicker } from './components/FourSidePicker';
 import { ObjectPicker } from './components/ObjectPicker';
@@ -48,7 +50,7 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v27';
+const APP_VERSION = 'v28';
 
 const INITIAL_SETTINGS: ReconstructionSettings = {
   viewMode: 'mesh',
@@ -117,6 +119,10 @@ export default function App() {
   });
   const [notice, setNotice] = useState<string | null>(null);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  /** A finished solid, waiting for the tap that saves it */
+  const [solidFile, setSolidFile] = useState<File | null>(null);
+  // A solid belongs to the model it was made from
+  useEffect(() => setSolidFile(null), [scene]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const reconSeqRef = useRef(0);
@@ -616,6 +622,39 @@ export default function App() {
     [activeFrame, frameIndex, isCombinedVideoActive, scene, settings]
   );
 
+  const handleExportSolid = useCallback(
+    async (heightMm: number) => {
+      if (!scene) return;
+      const seq = reconSeqRef.current;
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      setExportFeedback(null);
+      setSolidFile(null);
+      setProcessing({ active: true, stage: 'Making a solid...', progress: 0.5, detail: 'Usually under half a minute', cancellable: true });
+      let message: string | null;
+      let made: File | null = null;
+      try {
+        const res = await exportItemToSolidSTL(scene.frames, settings, scene.title, heightMm, controller.signal);
+        made = res?.file ?? null;
+        const unit = preferredUnit();
+        const [w, d, h] = (res?.sizeMm ?? [0, 0, 0]).map((mm) => Math.round(toUnit(mm, unit) * 10) / 10);
+        message = res
+          ? `Your solid is ready to save: ${h} ${unit} tall, ${w} × ${d} ${unit} across, sealed all around.${stats.loneItem?.mmPerUnit ? '' : ' That size comes from the height you typed.'}`
+          : "There isn't enough of this item to make a solid. Scan it again, going all the way around it.";
+      } catch (err) {
+        console.warn('Solid export failed:', err);
+        message = controller.signal.aborted ? null : "Couldn't make the solid this time. Close other apps and try again.";
+      }
+      if (abortControllerRef.current === controller) abortControllerRef.current = null;
+      if (seq !== reconSeqRef.current) return;
+      setProcessing({ active: false, stage: '', progress: 0 });
+      setSolidFile(made);
+      setExportFeedback(message);
+    },
+    [scene, settings, stats.loneItem]
+  );
+
   const handleExportPLY = useCallback(
     (mode: 'mesh' | 'points') => {
       if (!activeFrame || !scene) return;
@@ -1032,6 +1071,13 @@ export default function App() {
           onToggleMotionOverlay={() => setShowMotionOverlay((v) => !v)}
           onExportOBJ={handleExportOBJ}
           onExportPLY={handleExportPLY}
+          loneItem={stats.loneItem}
+          onExportSolid={handleExportSolid}
+          solidFile={solidFile}
+          onForgetSolid={() => {
+            setSolidFile(null);
+            setExportFeedback(null);
+          }}
           exportFeedback={exportFeedback}
         />
       )}
@@ -1039,6 +1085,7 @@ export default function App() {
       {/* Live Multi-Sensor 3D Scanner Overlay (Streams smooth live point-cloud preview to Viewport3D) */}
       <LiveScanner
         open={liveScanOpen}
+        appVersion={APP_VERSION}
         engineMode={settings.engineMode}
         depthScale={settings.depthScale}
         liveSensorQuatRef={liveSensorQuatRef}

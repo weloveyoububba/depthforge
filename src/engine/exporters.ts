@@ -1,7 +1,9 @@
 import type { DepthFrame, ReconstructionSettings } from '../types/studio';
 import { buildDepthGeometryData } from './meshBuilder';
 import { fillTopologicalMeshHoles } from './meshPostProcess';
+import { buildSolidInBackground, buildSurfaceInBackground } from './fusionClient';
 import { buildCombinedSceneGeometry, type CombinedBuiltGeometryData } from './sceneFusion';
+import { recallFusedSurface } from './surfaceFusion';
 
 function sanitizeFilename(name: string): string {
   return (
@@ -347,4 +349,32 @@ export function exportCombinedSceneToPLY(
     vertices: pointCount,
     triangles: mode === 'mesh' ? triangleCount : 0,
   };
+}
+
+/**
+ * Saves an item on its own as one sealed solid for 3D printing (.STL, millimetres, standing upright).
+ * `heightMm` is the height the user typed; it is only used when the item's real size isn't known.
+ */
+export async function exportItemToSolidSTL(
+  frames: DepthFrame[],
+  settings: ReconstructionSettings,
+  sceneTitle: string,
+  heightMm: number,
+  signal?: AbortSignal
+): Promise<{ file: File; sizeMm: [number, number, number] } | null> {
+  // A scan's surface is normally still at hand from showing it. If not, rebuild it off the page
+  if (!frames[0].photoObject && !recallFusedSurface(frames, settings)) await buildSurfaceInBackground(frames, settings);
+  if (signal?.aborted) throw new Error('Stopped');
+  const geo = buildCombinedSceneGeometry(frames, settings);
+  if (geo.item !== 'isolated') return null;
+  const spot = frames[0].photoObject ? undefined : frames[0].scanItem;
+  const made = await buildSolidInBackground(
+    geo,
+    // A single scan never saw the underside: it gets a flat base on the floor the item stood on
+    { up: geo.up, base: spot && !spot.allSides ? { up: spot.up, floor: spot.floor } : undefined },
+    geo.mmPerUnit ? { mmPerUnit: geo.mmPerUnit } : { heightMm },
+    signal
+  );
+  if (!made) return null;
+  return { file: new File([made.stl], `${sanitizeFilename(sceneTitle)}_solid.stl`, { type: 'model/stl' }), sizeMm: made.sizeMm };
 }

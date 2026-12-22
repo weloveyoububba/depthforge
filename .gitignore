@@ -8,3 +8,6 @@ coverage/
 .env*
 !.env.example
 public/assets/aistudio/
+
+# Scans saved for testing hold private pictures
+*.dfscan

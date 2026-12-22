@@ -168,6 +168,8 @@ export interface SceneStats {
   triangleCount: number;
   engineLabel: string;
   gridSize: string;
+  /** Set while the model shown is one item on its own, which can be saved as a solid */
+  loneItem?: { mmPerUnit?: number };
 }
 
 export type CameraStepType =

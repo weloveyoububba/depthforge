@@ -7,6 +7,7 @@ import { buildPhotoObject } from './objectFromPhoto';
 import { buildFromSpots } from './photoSides';
 import { fuseSurface } from './surfaceFusion';
 import { findJoin } from './scanJoin';
+import { makeSolid, solidToStl } from './solidMesh';
 import { measureFirst, measureSecond, measureViews, trackAndPlan } from './scanMeasure';
 
 /** Runs the heavy 3D work off the page so the screen keeps responding and progress keeps moving. */
@@ -56,6 +57,25 @@ scope.onmessage = async (event: MessageEvent<any>) => {
       // Hand the arrays over instead of copying them: phones have little room to spare
       const move = made ? Object.values(made.geometry).flatMap((a) => (ArrayBuffer.isView(a) ? [a.buffer as ArrayBuffer] : [])) : [];
       scope.postMessage({ type: 'done', value: made }, [...new Set(move)]);
+    } else if (m.type === 'solid') {
+      const solid = makeSolid(m.positions, m.indices, m.options);
+      if (!solid) {
+        scope.postMessage({ type: 'done', value: null });
+        return;
+      }
+      const span = [0, 1, 2].map((k) => {
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (let i = k; i < solid.positions.length; i += 3) {
+          lo = Math.min(lo, solid.positions[i]);
+          hi = Math.max(hi, solid.positions[i]);
+        }
+        return hi - lo;
+      });
+      // The typed height is the height of the finished solid, base and all
+      const scale: number = m.mmPerUnit ?? m.heightMm / span[2];
+      const stl = solidToStl(solid, scale);
+      scope.postMessage({ type: 'done', value: { stl, sizeMm: span.map((s) => s * scale) } }, [stl]);
     } else if (m.type === 'mesh') {
       const g = fuseSurface(m.frames, m.settings, true);
       const move = [g.positions, g.normals, g.uvs, g.colors, g.depthColors, g.indices, g.textureTint]

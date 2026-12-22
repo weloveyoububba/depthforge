@@ -14,6 +14,14 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-21, owner's Claude, v28: solid STL export, and "Save scan for testing"
+- **Solid STL:** Export tab, only when an isolated item is shown. `src/engine/solidMesh.ts` makes one sealed skin (winding numbers on a grid, then surface nets), `SolidExport.tsx` asks for the height when the real size is unknown. Single scans get a flat base on the floor they stood on. Runs in the worker.
+- **Save scan for testing:** in the scanner before Finish. One `.dfscan` file (`src/engine/scanFile.ts`) with the pictures, brightness grids, sensor turns and times. Nothing is uploaded; the person shares it themselves. `*.dfscan` is git-ignored: **never commit one**, they are private pictures.
+- **`SaveFileButton.tsx`:** both files are saved on their own tap, because iPhone only opens its share sheet straight from a tap.
+- Also removed a leftover test switch from `sharpOutline.ts` (no change in results).
+- **Tested:** STLs from box, jug, shoe, a one-photo and a 4-photo object are watertight, one piece, base at 0 (trimesh). Saved scans replay with the same tracking (camera difference 0.01 cm). Full flow in the app at 402 x 760.
+- **Not tested:** a real iPhone (share sheet, memory), a slicer or a real print.
+
 ### 2026-12-21, owner's Claude, v27: Add the bottom (flip it and scan again)
 - **New:** after a Live Scan of an item, an "Add the bottom" button. Lay the item on its side, scan again, and both scans are joined into one item with no hidden side. If they don't match, the first scan is kept as it was.
 - **How:** `src/engine/scanJoin.ts` (`findJoin` in the worker, `applyJoin` on the page) and `src/engine/surfaceMarks.ts` (matches printed marks, seen as if from in front). Shape gives the candidates, printing adds more, and each scan's cameras then judge the other's points (seen through = wrong; same hue and print = right). Lighting is taken out first, because a bright top becomes a dark side.

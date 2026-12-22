@@ -78,7 +78,7 @@ export function snapToPicture(rgb: Uint8ClampedArray, w: number, h: number, mask
   // --- The cut
   let contrast = 0;
   let pairs = 0;
-  const step = (i: number, j: number) => (lab[0][i] - lab[0][j]) ** 2 + (lab[1][i] - lab[1][j]) ** 2 + (lab[2][i] - lab[2][j]) ** +(process.env.PW??2);
+  const step = (i: number, j: number) => (lab[0][i] - lab[0][j]) ** 2 + (lab[1][i] - lab[1][j]) ** 2 + (lab[2][i] - lab[2][j]) ** 2;
   for (const i of at) {
     contrast += step(i, i + 1) + step(i, i + w);
     pairs += 2;

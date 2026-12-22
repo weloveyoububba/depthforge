@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   Compass,
+  Download,
   Maximize2,
   Minimize2,
   Pause,
@@ -36,11 +37,13 @@ import { joinScansInBackground, measureScanInBackground, solveScanInBackground, 
 import { buildScan, type Pixels, type ScanShot } from '../engine/scanFlow';
 import { stayAwake } from '../engine/stayAwake';
 import type { ScanOutcome } from '../engine/scanSolver';
-import { drawFocusOverlay, findTappedItem } from '../engine/focusObject';
+import { drawFocusOverlay, findTappedItem, middleOf } from '../engine/focusObject';
+import { SaveScan } from './SaveScan';
 import { PhoneSensorTracker, type SensorTelemetry } from '../engine/sensorTracker';
 
 interface LiveScannerProps {
   open: boolean;
+  appVersion: string;
   engineMode: DepthEngineMode;
   depthScale: number;
   liveSensorQuatRef?: React.MutableRefObject<THREE.Quaternion | null>;
@@ -204,6 +207,7 @@ export function selectScanViews(
 
 export const LiveScanner: React.FC<LiveScannerProps> = ({
   open,
+  appVersion,
   engineMode,
   depthScale,
   liveSensorQuatRef,
@@ -919,6 +923,31 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
     setStatusNote('Cleared. Tap Start for a new scan');
   };
 
+  /** The "Save scan for testing" card is open */
+  const [saving, setSaving] = useState(false);
+
+  /** Everything fullScan would work from, for the "Save scan for testing" file */
+  const collectScan = async () => {
+    // Scanning is paused by now, but the last picture may still be on its way
+    for (let i = 0; i < 60 && capturingFrameRef.current; i++) await new Promise((r) => window.setTimeout(r, 50));
+    const picked = focusMode ? pickRef.current?.frame.focusMask : undefined;
+    return {
+      pictures: allFramesRef.current.map((f) => ({
+        url: f.hdTextureUrl,
+        time: f.timestamp,
+        quat: frameSensorQuatRef.current.get(f) ?? null,
+        gray: grayRef.current.get(f),
+      })),
+      info: {
+        app: appVersion,
+        depthScale: depthScaleRef.current,
+        fovLongDeg: calibratedFovRef.current,
+        tapped: (picked && middleOf(picked)) ?? null,
+        fast: aiIsFast(),
+      },
+    };
+  };
+
   /** Follows the phone through every picture, then builds from close-ups of the item or from the whole room */
   const fullScan = async (captured: DepthFrame[], stopped: () => boolean): Promise<{ scene: StudioScene; outcome: ScanOutcome } | null> => {
     const grid = grayRef.current.get(captured[0]);
@@ -968,32 +997,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
     const marks = [0, 0.12, 0.36, 0.62];
     const spans = [0.12, 0.24, 0.26, 0.3];
     const picked = focusMode ? pickRef.current?.frame.focusMask : undefined;
-    let tapped: { x: number; y: number } | undefined;
-    if (picked) {
-      // The middle of what was outlined, moved onto it if the shape is hollow there
-      let sx = 0;
-      let sy = 0;
-      let n = 0;
-      for (let i = 0; i < picked.data.length; i++)
-        if (picked.data[i]) {
-          sx += i % picked.width;
-          sy += (i / picked.width) | 0;
-          n++;
-        }
-      if (n) {
-        let best = -1;
-        let near = Infinity;
-        for (let i = 0; i < picked.data.length; i++)
-          if (picked.data[i]) {
-            const d = Math.hypot((i % picked.width) - sx / n, ((i / picked.width) | 0) - sy / n);
-            if (d < near) {
-              near = d;
-              best = i;
-            }
-          }
-        tapped = { x: (best % picked.width) / (picked.width - 1), y: ((best / picked.width) | 0) / (picked.height - 1) };
-      }
-    }
+    const tapped = picked ? middleOf(picked) : undefined;
     const made = await buildScan(
       shots,
       w,
@@ -1581,6 +1585,8 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
         </div>
       )}
 
+      {saving && <SaveScan collect={collectScan} onClose={() => setSaving(false)} />}
+
       {/* Bottom Live Scan Controls Dock */}
       {!cameraError && !job && (
         <div className="pointer-events-auto relative z-30 mx-auto w-full max-w-[780px] px-3 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
@@ -1708,6 +1714,21 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
                   </button>
                 )}
               </div>
+
+              {frameCount > 0 && !isFinalizing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsScanning(false);
+                    setStatusNote('Paused. Tap Resume, or Finish');
+                    setSaving(true);
+                  }}
+                  className="flex min-h-[46px] items-center gap-1.5 rounded-xl px-2 text-xs font-medium text-slate-300 hover:text-white"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <span>Save scan for testing</span>
+                </button>
+              )}
 
               <button
                 type="button"

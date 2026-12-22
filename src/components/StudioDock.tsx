@@ -39,6 +39,7 @@ import type {
   VideoRenderMode,
   ViewMode,
 } from '../types/studio';
+import { SolidExport } from './SolidExport';
 
 interface StudioDockProps {
   scene: StudioScene | null;
@@ -73,6 +74,11 @@ interface StudioDockProps {
   // Export actions
   onExportOBJ: (withMaterial: boolean) => void;
   onExportPLY: (mode: 'mesh' | 'points') => void;
+  /** Set while one item is shown on its own */
+  loneItem?: { mmPerUnit?: number };
+  onExportSolid: (heightMm: number) => void;
+  solidFile: File | null;
+  onForgetSolid: () => void;
   exportFeedback: string | null;
 }
 
@@ -183,6 +189,10 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   onToggleMotionOverlay,
   onExportOBJ,
   onExportPLY,
+  loneItem,
+  onExportSolid,
+  solidFile,
+  onForgetSolid,
   exportFeedback,
 }) => {
   const isMotionTrack = Boolean(scene?.motionTrack && scene.motionTrack.frames.length > 0);
@@ -824,6 +834,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
 
           {activeTab === 'export' && (
             <div className="space-y-2.5">
+              {loneItem && <SolidExport key={scene?.id} sizeKnown={Boolean(loneItem.mmPerUnit)} onExport={onExportSolid} ready={solidFile} onForget={onForgetSolid} />}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <button
                   type="button"

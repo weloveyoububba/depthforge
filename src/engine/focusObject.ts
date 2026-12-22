@@ -236,6 +236,32 @@ export function findTappedItem(
   return { width: w, height: h, data: mask, table: plane };
 }
 
+/** The middle of what was outlined, from 0 to 1 across the picture, moved onto it if the shape is hollow there */
+export function middleOf(mask: FocusMask): { x: number; y: number } | undefined {
+  const { width: w, height: h, data } = mask;
+  let sx = 0;
+  let sy = 0;
+  let n = 0;
+  for (let i = 0; i < data.length; i++)
+    if (data[i]) {
+      sx += i % w;
+      sy += (i / w) | 0;
+      n++;
+    }
+  if (!n) return undefined;
+  let best = -1;
+  let near = Infinity;
+  for (let i = 0; i < data.length; i++)
+    if (data[i]) {
+      const d = Math.hypot((i % w) - sx / n, ((i / w) | 0) - sy / n);
+      if (d < near) {
+        near = d;
+        best = i;
+      }
+    }
+  return { x: (best % w) / (w - 1), y: ((best / w) | 0) / (h - 1) };
+}
+
 /** Outline overlay as a picture: dimmed surroundings and a bright line around the item. */
 export function drawFocusOverlay(mask: FocusMask, canvas: HTMLCanvasElement): void {
   const { width: w, height: h, data } = mask;

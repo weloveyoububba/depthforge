@@ -1715,6 +1715,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             : activeSingleFrame!.hdWidth && activeSingleFrame!.hdHeight
               ? `${activeSingleFrame!.hdWidth}×${activeSingleFrame!.hdHeight} HD`
               : `${activeSingleFrame!.width}×${activeSingleFrame!.height}`,
+          loneItem: combinedBuilt?.item === 'isolated' && !livePointCloudPreview ? { mmPerUnit: combinedBuilt.mmPerUnit } : undefined,
         });
       } catch (err) {
         console.error('3D geometry rebuild failed:', err);

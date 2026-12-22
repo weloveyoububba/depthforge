@@ -5,6 +5,7 @@ import { buildPhotoObject, type PhotoObjectInput } from './objectFromPhoto';
 import { applyJoin, type JoinFit } from './scanJoin';
 import type { MeasureRequest, TrackAnswer, TrackRequest } from './scanMeasure';
 import type { RealSize } from './realSize';
+import type { SolidOptions } from './solidMesh';
 import type { SideView } from './fourSides';
 import type { SidesBuild } from './photoSides';
 import { gradeFusion, solveScanViews, type FusionGrade, type ScanSolveResult } from './scanSolver';
@@ -217,5 +218,36 @@ export async function buildSurfaceInBackground(frames: DepthFrame[], settings: F
   } catch (err) {
     console.warn('Background surface build unavailable; the viewport will build it:', err);
     return undefined;
+  }
+}
+
+export interface SolidFile {
+  stl: ArrayBuffer;
+  /** Width, depth and height of the solid, in millimetres */
+  sizeMm: [number, number, number];
+}
+/**
+ * Seals an item into one solid, as an STL file. Only in the background: on the page it would freeze the phone.
+ * Null when there is too little surface to close. If the phone stops it for lack of memory, once more with less detail.
+ */
+export async function buildSolidInBackground(
+  item: Pick<CombinedBuiltGeometryData, 'positions' | 'indices'>,
+  options: SolidOptions,
+  size: { mmPerUnit: number } | { heightMm: number },
+  signal?: AbortSignal
+): Promise<SolidFile | null> {
+  const run = (detail?: number) =>
+    runInWorker<SolidFile | null>(
+      { type: 'solid', positions: item.positions, indices: item.indices, options: { ...options, detail }, ...size },
+      undefined,
+      signal
+    );
+  try {
+    return await run();
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    console.warn('Making a solid stopped, trying again with less detail:', err);
+    await rest(1000);
+    return run(110);
   }
 }
