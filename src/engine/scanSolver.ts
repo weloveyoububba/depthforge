@@ -39,8 +39,9 @@ export interface ScanOutcome extends FusionGrade {
   allSides?: boolean;
   /** The item was turned in the hand in front of the phone */
   inHand?: boolean;
-  /** Seconds each step of building it took on this phone, saved with the scan */
+  /** Seconds each step of building it took on this phone, and which AIs had to do without the graphics chip. Saved with the scan */
   took?: number[];
+  slow?: string[];
   scannedViews: number;
   /** Set when the phone was followed through the whole scan */
   kind?: 'item' | 'room';

@@ -53,7 +53,7 @@ type State = { step: number; tries: number };
 
 export async function keepHand(pictures: HandPicture[], taps: Tap[], tries: number): Promise<void> {
   // The turning sensor's numbers go in plain, as a class does not survive being stored
-  const list = pictures.map(({ time, width, height, sharp, blob, quat }) => ({ time, width, height, sharp, blob, quat: quat && [quat.x, quat.y, quat.z, quat.w] }));
+  const list = pictures.map(({ time, width, height, sharp, speed, blob, quat }) => ({ time, width, height, sharp, speed, blob, quat: quat && [quat.x, quat.y, quat.z, quat.w] }));
   await ask('readwrite', (t) => {
     t.put({ step: 0, tries } satisfies State, 'state');
     return t.put({ pictures: list, taps }, 'scan');

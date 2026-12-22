@@ -33,6 +33,8 @@ export interface HandPicture {
   quat: THREE.Quaternion | null;
   /** Fine detail around the item: higher is crisper, comparable within one recording only */
   sharp: number;
+  /** How fast the item moved just then, in picture widths a second. Not known in older recordings */
+  speed?: number;
 }
 
 export interface Spotted {
@@ -91,21 +93,44 @@ const why = (reason: string): null => {
   return null;
 };
 
+/** Longer than this between two pictures is a pause, as between the tap and Start */
+const PAUSE = 0.25;
+
 /** The crispest picture of every moment, `most` moments in all and at most `rate` a second. The first one always */
 export function pickPictures(all: HandPicture[], rate: number, most: number): HandPicture[] {
   if (!all.length) return [];
-  const step = Math.max(1 / rate, (all[all.length - 1].time - all[0].time) / most);
-  const out: HandPicture[] = [all[0]];
-  let slot = -1;
+  // Pauses are left out of the count: a minute spent on the tapped picture must not thin out the filming
+  const gaps = all.map((p, i) => (i ? Math.min(PAUSE, p.time - all[i - 1].time) : 0));
+  const filmed = gaps.reduce((s, v) => s + v, 0);
+  // When a long recording has to be thinned out, more stays where the item was flipped quickly and less where it hardly moved
+  const thin = filmed * rate > most && all.length > most;
+  const speeds = all.map((p) => 1 + 8 * Math.min(0.5, p.speed ?? 0));
+  const usual = speeds.reduce((s, v) => s + v, 0) / speeds.length;
+  let clock = 0;
+  const at = gaps.map((v, i) => (clock += thin ? v * Math.max(0.5, Math.min(2.5, speeds[i] / usual)) : v));
   const worth = (q: HandPicture) => q.sharp * (Math.max(q.width, q.height) > DETAIL_LONG * 1.3 ? 1.15 : 1);
-  for (const p of all.slice(1)) {
-    const at = Math.floor((p.time - all[0].time) / step + 1e-6);
-    if (at !== slot) {
-      slot = at;
-      out.push(p);
-    } else if (out.length > 1 && worth(p) > worth(out[out.length - 1])) out[out.length - 1] = p;
+  const choose = (step: number): HandPicture[] => {
+    const out: HandPicture[] = [all[0]];
+    let slot = -1;
+    all.forEach((p, i) => {
+      if (!i) return;
+      const now = Math.floor(at[i] / step + 1e-6);
+      if (now !== slot) {
+        slot = now;
+        out.push(p);
+      } else if (out.length > 1 && worth(p) > worth(out[out.length - 1])) out[out.length - 1] = p;
+    });
+    return out;
+  };
+  let step = Math.max(1 / rate, filmed / most);
+  let best = choose(step);
+  // Quick moments have fewer pictures than they could use, which leaves room for the others
+  for (let k = 0; thin && k < 12; k++) {
+    const more = choose((step *= 0.94));
+    if (more.length > most) break;
+    best = more;
   }
-  return out;
+  return best;
 }
 
 export async function buildHandScan(capture: HandCapture, tools: HandScanTools, depthScale: number): Promise<HandResult | null> {

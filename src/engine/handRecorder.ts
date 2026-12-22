@@ -26,6 +26,7 @@ export interface HandShot {
   time: number;
   quat: THREE.Quaternion | null;
   sharp: number;
+  speed: number;
   width: number;
   height: number;
   blob: Blob | null;
@@ -106,7 +107,7 @@ export class HandRecorder {
     c.half.getContext('2d')!.drawImage(large ? c.full : video, 0, 0, c.half.width, c.half.height);
     const look = this.inspect(c, time);
     const from = large ? c.full : c.half;
-    const shot: HandShot = { time, quat, sharp: look.sharp, width: from.width, height: from.height, blob: null };
+    const shot: HandShot = { time, quat, sharp: look.sharp, speed: look.speed, width: from.width, height: from.height, blob: null };
     this.shots.push(shot);
     this.busy++;
     this.waiting.push(

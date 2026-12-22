@@ -58,19 +58,13 @@ function blurred(src: Float32Array, w: number, h: number, sigma: number, tmp: Fl
   return out;
 }
 
-/**
- * @param mask where to look (non-zero), same size as the picture
- * @param most keep at most this many, the ones that stand out most
- * @param faint how little a spot may stand out, in brightness steps of 255
- */
-export const findPictureMarks = (gray: ArrayLike<number>, w: number, h: number, mask: Uint8Array | null, most = 900, faint = 0.64): PictureMarks =>
-  lookForMarks(gray, w, h, mask, faint)(() => true, most);
-
 const NO_MARKS = (): PictureMarks => ({ n: 0, xy: new Float32Array(0), size: new Float32Array(0), angle: new Float32Array(0), look: new Uint8Array(0) });
 
 /**
  * Finds the spots once, and gives back a way to describe just those wanted: finding is the slow part, and which of them
  * matter is often only known later.
+ * @param mask where to look (non-zero), same size as the picture
+ * @param faint how little a spot may stand out, in brightness steps of 255
  */
 export function lookForMarks(gray: ArrayLike<number>, w: number, h: number, mask: Uint8Array | null, faint = 0.64): (want: (x: number, y: number) => boolean, most: number) => PictureMarks {
   // --- only the part that matters

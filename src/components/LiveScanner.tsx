@@ -58,7 +58,8 @@ interface LiveScannerProps {
   /** The two scans could not be put together; the first one still stands */
   onAddFailed?: (why: string) => void;
   /** The scan itself, packed before the pictures are let go, to be offered with the result */
-  onKeepScan?: (scan: Blob | null) => void;
+  /** Gets the recording, or a way to make it once it is wanted */
+  onKeepScan?: (scan: Blob | (() => Promise<Blob>) | null) => void;
 }
 
 const MAX_SCAN_FRAMES = 160;
@@ -1615,7 +1616,8 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
             <div className="mt-1 text-sm font-semibold text-slate-100">{job.label}</div>
             <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/10">
               <div
-                className={`h-full rounded-full bg-cyan-400 transition-all duration-500 `}
+                // Some steps take a minute without news, and the gentle beat shows that it is still at work
+                className="h-full animate-pulse rounded-full bg-cyan-400 transition-all duration-500 motion-reduce:animate-none"
                 style={{ width: `${Math.round(job.share * 100)}%` }}
               />
             </div>

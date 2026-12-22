@@ -37,13 +37,14 @@ interface HandScannerProps {
   onJob: (job: HandJob | null) => void;
   onFinishScan: (scene: StudioScene, photogrammetry: undefined, outcome: ScanOutcome) => void | Promise<void>;
   /** Gets the recording for saving with the result, for testing */
-  onKeepScan?: (scan: Blob | null) => void;
+  onKeepScan?: (scan: () => Promise<Blob>) => void;
   /** Back to choosing how to scan */
   onBack: () => void;
 }
 
 type Phase = 'aim' | 'check' | 'film' | 'pause' | 'full' | 'build' | 'lost';
 
+const asFile = (b: Blob): File => new File([b], 'hand-recording.dfscan', { type: b.type });
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 function paint(p: Pixels, long: number): HTMLCanvasElement {
@@ -120,7 +121,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
   /** What the taps so far mean, to tell a tap on the item from one beside it */
   const outlineRef = useRef<Outline | null>(null);
   /** The last recording, to send in when it could not be built */
-  const keptRef = useRef<Blob | null>(null);
+  const [lost, setLost] = useState<File | null>(null);
   const outlinerRef = useRef<Outliner>(null as unknown as Outliner);
   outlinerRef.current ??= new Outliner();
   const followerRef = useRef<SpotFollower | null>(null);
@@ -138,7 +139,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
   /** Goes up whenever running work should give up */
   const sessionRef = useRef(0);
   /** A recording that was still being built when the page went away */
-  const [left, setLeft] = useState<{ kept: KeptHand; file: File } | null>(null);
+  const [left, setLeft] = useState<{ kept: KeptHand; file: File | null } | null>(null);
 
   const takePicture = useCallback(() => {
     const video = videoRef.current;
@@ -224,10 +225,11 @@ export const HandScanner: React.FC<HandScannerProps> = ({
 
   useEffect(() => {
     let over = false;
-    void keptHand().then((kept) => {
+    void keptHand().then(async (kept) => {
       if (over || !kept) return;
-      const copy = packHand(withLoad(kept.pictures), kept.taps, 'hand', kept.step);
-      setLeft({ kept, file: new File([copy], 'hand-recording.dfscan', { type: copy.type }) });
+      setLeft({ kept, file: null });
+      const file = asFile(await packHand(withLoad(kept.pictures), kept.taps, 'hand', kept.step));
+      if (!over) setLeft((was) => was && { ...was, file });
     });
     return () => {
       over = true;
@@ -360,19 +362,21 @@ export const HandScanner: React.FC<HandScannerProps> = ({
     onCamera(false);
     onJob({ share: 0, label: 'Getting ready', secondsLeft: null });
     const kept: string[] = [];
+    let pack: (() => Promise<Blob>) | null = null;
+    setLost(null);
     const marks = [0, 0.22, 0.42, 0.66, 0.77];
     const spans = [0.22, 0.2, 0.24, 0.11, 0.16];
     try {
       const pictures: HandPicture[] = again ? withLoad(again.pictures) : await recorder.pictures();
       const taps = again ? again.taps : tapsRef.current;
       const tries = (again?.tries ?? 0) + 1;
-      const copy = packHand(pictures, taps, 'hand', again?.step);
-      keptRef.current = copy;
-      onKeepScan?.(copy);
+      pack = () => packHand(pictures, taps, 'hand', again?.step);
+      onKeepScan?.(pack);
       await keepHand(pictures, taps, tries);
       if (stopped()) return;
       let at = 0;
       const began: number[] = [];
+      const slowly: string[] = aiIsFast() ? [] : ['depth'];
       const made = await buildHandScan(
         { pictures, taps },
         {
@@ -389,6 +393,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
           measure: measureScanInBackground,
           follow: async (list, taps, onStep) => {
             const got = await outlinerRef.current.follow(list.map((p) => p.blob), taps, onStep);
+            if (outlinerRef.current.slow) slowly.push('outline');
             // Its memory is needed for the 3D work
             outlinerRef.current.close();
             return got;
@@ -399,6 +404,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
             followerRef.current = follower;
             try {
               const spots = await follower.follow(list.map((p) => p.blob), list.map((p) => ({ width: p.width, height: p.height })), outlines, onStep);
+              if (follower.slow) slowly.push('spots');
               // Every look takes as long as a run, which is only bearable on a graphics chip
               return { spots, across: follower.slow ? undefined : (moments) => follower.across(moments), done: () => follower.close() };
             } catch (err) {
@@ -449,7 +455,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
             duration: Math.max(0.5, ...made.frames.map((f) => f.timestamp)),
           },
           undefined,
-          { quality: 'solid', surfaceGapPct: null, scannedViews: made.filmed, kind: 'item', followed: made.followed, allSides: true, inHand: true, took }
+          { quality: 'solid', surfaceGapPct: null, scannedViews: made.filmed, kind: 'item', followed: made.followed, allSides: true, inHand: true, took, slow: slowly }
         );
         await dropHand();
         return;
@@ -458,11 +464,13 @@ export const HandScanner: React.FC<HandScannerProps> = ({
       console.error('Building the item from the hand scan stopped:', err);
     }
     for (const url of kept) URL.revokeObjectURL(url);
-    // From here on the screen itself offers the recording
-    await dropHand();
+    // Left half way: the recording waits for the next time
     if (stopped()) return;
+    // From here on the screen itself offers it
+    await dropHand();
     onJob(null);
     setPhase('lost');
+    void pack?.().then((copy) => !stopped() && setLost(asFile(copy)));
   };
 
   if (phase === 'build') return null;
@@ -489,7 +497,11 @@ export const HandScanner: React.FC<HandScannerProps> = ({
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
               Try again
             </button>
-            {keptRef.current && <SaveFileButton file={new File([keptRef.current], 'hand-recording.dfscan', { type: keptRef.current.type })} shareLabel="Save recording" />}
+            {lost ? (
+              <SaveFileButton file={lost} shareLabel="Save recording" quiet />
+            ) : (
+              <div className="flex min-h-[46px] flex-1 items-center justify-center text-sm text-slate-400">Packing the recording</div>
+            )}
           </div>
         </div>
       </div>
@@ -502,7 +514,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
           <div className="text-base font-semibold text-slate-100">Your last in-hand scan isn't finished</div>
           <p className="mt-2 text-sm leading-relaxed text-slate-300">
             {left.kept.tries < 3
-              ? 'The app was closed while it was being built. The pictures are safe on this phone.'
+              ? 'It was closed while it was being built. The pictures are safe on this phone.'
               : 'It stopped several times, so this phone may not have enough memory for it. Save the recording to send it in.'}
           </p>
           {note && <p className="mt-2 text-sm text-amber-200">{note}</p>}
@@ -520,7 +532,11 @@ export const HandScanner: React.FC<HandScannerProps> = ({
                 Build it now
               </button>
             )}
-            <SaveFileButton file={left.file} shareLabel="Save recording" quiet={left.kept.tries < 3} />
+            {left.file ? (
+              <SaveFileButton file={left.file} shareLabel="Save recording" quiet={left.kept.tries < 3} />
+            ) : (
+              <div className="flex min-h-[46px] items-center justify-center text-sm text-slate-400">Packing the recording</div>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -663,7 +679,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
               </div>
               <button
                 type="button"
-                disabled={count < 30}
+                disabled={seconds < 5}
                 onClick={() => void finish()}
                 className="flex min-h-[46px] items-center gap-2 rounded-xl bg-cyan-400 px-5 text-sm font-semibold text-slate-950 disabled:opacity-40"
               >

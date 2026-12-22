@@ -35,9 +35,9 @@ class HandAi {
       this.worker = worker;
       let ready = false;
       let timer = 0;
-      const wait = () => {
+      const wait = (seconds = 60, what = 'connection timed out') => {
         window.clearTimeout(timer);
-        timer = window.setTimeout(() => fail('connection timed out'), 60_000);
+        timer = window.setTimeout(() => fail(what), seconds * 1000);
       };
       const fail = (text: string) => {
         window.clearTimeout(timer);
@@ -60,7 +60,8 @@ class HandAi {
           wait();
           onProgress?.(m.progress / 100);
         } else if (m.type === 'alive') {
-          if (!ready) wait();
+          // The first run on a graphics chip prepares thousands of small steps. Giving up too soon would mean the slow way
+          if (!ready) wait(240, 'the first run took too long');
         } else if (m.type === 'ready') {
           this.slow = device !== 'webgpu';
           window.clearTimeout(timer);

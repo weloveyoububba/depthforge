@@ -55,7 +55,7 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v32';
+const APP_VERSION = 'v33';
 
 const INITIAL_SETTINGS: ReconstructionSettings = {
   viewMode: 'mesh',
@@ -91,8 +91,9 @@ export default function App() {
   const [flipBase, setFlipBase] = useState<StudioScene | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   /** The last live scan, packed, and the file made from it and its result */
-  const [keptScan, setKeptScan] = useState<Blob | null>(null);
-  const tookRef = useRef<number[] | undefined>(undefined);
+  const [keptScan, setKeptScan] = useState<{ get: Blob | (() => Promise<Blob>) } | null>(null);
+  const [packing, setPacking] = useState(false);
+  const tookRef = useRef<Pick<ScanOutcome, 'took' | 'slow'>>({});
   const [scanToSave, setScanToSave] = useState<File | null>(null);
   const [liveScanFrames, setLiveScanFrames] = useState<DepthFrame[]>([]);
   const [liveScanIndex, setLiveScanIndex] = useState(0);
@@ -722,7 +723,7 @@ export default function App() {
       // The scanner's own progress card stays up until the model is really ready to look at
       const began = performance.now();
       const built = await buildSurfaceInBackground(finalScene.frames, { ...settingsRef.current, invertDepth: false, itemOnly: true });
-      tookRef.current = outcome?.took && [...outcome.took, Math.round((performance.now() - began) / 1000)];
+      tookRef.current = { took: outcome?.took && [...outcome.took, Math.round((performance.now() - began) / 1000)], slow: outcome?.slow };
       const item = built?.item;
       const focused = finalScene.frames.some((f) => f.focusMask);
       if (outcome?.focusPicture?.hdTextureUrl && outcome.focusPicture.focusMask && item !== 'isolated') {
@@ -871,14 +872,25 @@ export default function App() {
   // A scan of one thing that stood on the floor: turned over and scanned again, it gets its bottom too
   const spot = scene?.id.startsWith('livescan-') ? scene.frames[0]?.scanItem : undefined;
   const canAddBottom = Boolean(spot && !spot.allSides && scene!.frames.every((f) => f.distance));
-  const offerScan = () => {
-    if (!keptScan || !scene) return;
+  const offerScan = async () => {
+    if (!keptScan || !scene || packing) return;
+    let recording: Blob;
+    setPacking(true);
+    try {
+      recording = typeof keptScan.get === 'function' ? await keptScan.get() : keptScan.get;
+    } catch (err) {
+      console.warn('Packing the scan failed:', err);
+      setNotice("The scan couldn't be packed. Try again");
+      return;
+    } finally {
+      setPacking(false);
+    }
     const made = recallFusedSurface(scene.frames, settings);
     const when = new Date();
     const two = (n: number) => String(n).padStart(2, '0');
     const name = `scan-${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())}-${two(when.getHours())}${two(when.getMinutes())}.dfscan`;
-    const note = { app: APP_VERSION, title: scene.title, took: tookRef.current, views: scene.frames.length, triangles: made?.triangleCount, item: made?.item, spot: scene.frames[0]?.scanItem };
-    setScanToSave(new File([withResult(keptScan, note, made && { positions: made.positions, indices: made.indices, colors: made.colors })], name, { type: keptScan.type }));
+    const note = { app: APP_VERSION, title: scene.title, ...tookRef.current, views: scene.frames.length, triangles: made?.triangleCount, item: made?.item, spot: scene.frames[0]?.scanItem };
+    setScanToSave(new File([withResult(recording, note, made && { positions: made.positions, indices: made.indices, colors: made.colors })], name, { type: recording.type }));
   };
   const livePreviewActive = liveScanOpen && liveScanFrames.length > 0;
   const motionPreviewActive = motionTrackOpen && Boolean(motionPreviewFrame);
@@ -1070,10 +1082,11 @@ export default function App() {
           {keptScan && (
             <button
               type="button"
-              onClick={offerScan}
+              disabled={packing}
+              onClick={() => void offerScan()}
               className="pointer-events-auto flex min-h-[44px] items-center rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100 whitespace-nowrap shadow-xl hover:border-white/30"
             >
-              Save scan
+              {packing ? 'Packing it' : 'Save scan'}
             </button>
           )}
         </div>
@@ -1172,7 +1185,7 @@ export default function App() {
           setLiveScanFrames([]);
         }}
         addTo={flipBase}
-        onKeepScan={setKeptScan}
+        onKeepScan={(get) => setKeptScan(get && { get })}
         onAddFailed={(why) => {
           setLiveScanOpen(false);
           setLiveScanFrames([]);

@@ -14,6 +14,16 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-22, owner's Claude, v33: in-hand scan, fixes before the first phone test
+- **Bug fixed:** time spent on the tapped picture before Start counted as filming (`pickPictures` in `handScan.ts`). A minute there left only a third of the pictures for the real recording. Pauses no longer count.
+- **Long recordings:** at most 480 pictures are followed. More than that is thinned out by how fast the item moved (`speed`, from `HandWatch`), so quick flips keep all their pictures.
+- **Saved recordings:** `handFile.ts` used to drop pictures when a recording was over 24 MB, which left gaps too big to follow the item across. Now the pictures are made smaller instead, only when needed and only once the person taps Save (`packHand` is async; `onKeepScan` can get a function).
+- **Timing goes with it:** the saved file says how many seconds each step took and which AIs had to do without the graphics chip (`ScanOutcome.took` / `slow`, in the note at the end of the file).
+- **More patience:** the first run of the two in-hand AIs on a graphics chip may take up to 4 minutes before the app goes the slow way (was 1 minute). `outlineClient.ts`.
+- Leaving during a build keeps the recording for the next time. Finish needs at least 5 seconds. The progress bar beats gently, as some steps take a minute without news.
+- **Tested:** the bottle video again with pictures stored the way the phone stores them (one in five large, the rest half size): same quality. The tracking AI gives the right answer on a software graphics chip in Chromium. Saving from the result page and from the unfinished-scan card.
+- **Not tested:** still no real iPhone. The outline AI on a graphics chip.
+
 ### 2026-12-22, owner's Claude, v32: scan an item in your hand
 - **What:** Live Scan has a new choice, "In my hand". Hold the item up, tap it, turn it in front of the still phone, change your grip as you like. Hand and room are left out, and every side is built, bottom included. A longer recording gives a better item.
 - **How (all on the phone):**

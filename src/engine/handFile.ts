@@ -7,20 +7,43 @@ import type { Tap } from './itemOutline';
  */
 const MAGIC = 'DFHAND01';
 /** Chat uploads stop at around 30 MB */
-const MOST_BYTES = 24_000_000;
+const MOST_BYTES = 28_000_000;
+
+/** A smaller copy, still good enough to follow the item in */
+async function smaller(p: HandPicture, canvas: HTMLCanvasElement): Promise<HandPicture> {
+  const k = Math.min(1, 960 / Math.max(p.width, p.height));
+  const width = Math.round(p.width * k);
+  const height = Math.round(p.height * k);
+  const b = await createImageBitmap(p.blob);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const pen = canvas.getContext('2d')!;
+  pen.imageSmoothingQuality = 'high';
+  pen.drawImage(b, 0, 0, width, height);
+  b.close();
+  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/jpeg', 0.62));
+  return blob && blob.size < p.blob.size ? { ...p, width, height, blob } : p;
+}
 
 /** `stopped`: the step an earlier try at building it stopped at */
-export function packHand(pictures: HandPicture[], taps: Tap[], app: string, stopped?: number): Blob {
+export async function packHand(pictures: HandPicture[], taps: Tap[], app: string, stopped?: number): Promise<Blob> {
   let list = pictures;
-  let bytes = list.reduce((s, p) => s + p.blob.size, 0);
-  // Too much to send: every other one goes, starting with the full-size ones, but never the tapped first picture
-  for (const large of [true, false, false]) {
-    if (bytes <= MOST_BYTES) break;
-    const size = Math.max(...list.map((p) => p.width));
+  const size = () => list.reduce((s, p) => s + p.blob.size, 0);
+  // Too much to send: a gap between two pictures would hurt more than smaller ones do
+  // Some large ones stay for their colours, if there is room
+  const large = Math.max(...pictures.map((p) => p.width));
+  const canvas = document.createElement('canvas');
+  for (const spare of [3, 0]) {
+    if (size() <= MOST_BYTES) break;
+    const out: HandPicture[] = [];
     let turn = 0;
-    list = list.filter((p, i) => i === 0 || (large && p.width < size) || turn++ % 2 === 1);
-    bytes = list.reduce((s, p) => s + p.blob.size, 0);
+    for (const p of list) out.push(spare && p.width === large && turn++ % spare === 0 ? p : await smaller(p, canvas));
+    list = out;
   }
+  canvas.width = 0;
+  // Still too much: some go, evenly spread, but never the tapped first one
+  const share = MOST_BYTES / Math.max(1, size());
+  if (share < 1) list = list.filter((_, i) => i === 0 || Math.floor(i * share) !== Math.floor((i - 1) * share));
   const head = new TextEncoder().encode(
     JSON.stringify({
       app,
@@ -28,10 +51,10 @@ export function packHand(pictures: HandPicture[], taps: Tap[], app: string, stop
       agent: navigator.userAgent,
       taps,
       stopped,
-      pictures: list.map((p) => ({ time: p.time, width: p.width, height: p.height, sharp: p.sharp, bytes: p.blob.size, quat: p.quat && [p.quat.x, p.quat.y, p.quat.z, p.quat.w] })),
+      pictures: list.map((p) => ({ time: p.time, width: p.width, height: p.height, sharp: p.sharp, speed: p.speed, bytes: p.blob.size, quat: p.quat && [p.quat.x, p.quat.y, p.quat.z, p.quat.w] })),
     })
   );
-  const size = new Uint8Array(4);
-  new DataView(size.buffer).setUint32(0, head.length, true);
-  return new Blob([new TextEncoder().encode(MAGIC), size, head, ...list.map((p) => p.blob)], { type: 'application/octet-stream' });
+  const length = new Uint8Array(4);
+  new DataView(length.buffer).setUint32(0, head.length, true);
+  return new Blob([new TextEncoder().encode(MAGIC), length, head, ...list.map((p) => p.blob)], { type: 'application/octet-stream' });
 }
