@@ -366,10 +366,10 @@ export function planScan(
     if (big) {
       const way = (i: number) => at[i].clone().sub(P).normalize();
       const known = pool.map(way);
-      pool = round.filter((i) => pool.includes(i) || (whole(i, 0.3) && known.every((v) => v.angleTo(way(i)) > 0.12)));
+      pool = round.filter((i) => pool.includes(i) || (whole(i, 0.05) && known.every((v) => v.angleTo(way(i)) > 0.1)));
     }
     const from = new Map(pool.map((i) => [i, at[i].clone().sub(P).normalize()]));
-    const views = spread(pool, (a, b) => from.get(a)!.angleTo(from.get(b)!), limits.item, 0.09);
+    const views = spread(pool, (a, b) => from.get(a)!.angleTo(from.get(b)!), big ? limits.room : limits.item, 0.09);
     const rest = pool.filter((i) => !views.includes(i));
     const helpers = spread(rest, (a, b) => from.get(a)!.angleTo(from.get(b)!), limits.helpers, 0.02);
     return { item, views, helpers, ...pickDetails(item, near, limits.details ?? 0), up: item.up, big };

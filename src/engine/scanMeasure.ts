@@ -132,6 +132,8 @@ export interface MeasureRequest {
   h: number;
   /** An item that was turned by hand */
   turned?: boolean;
+  /** Something big and most likely shiny, like a car */
+  big?: boolean;
   views: MeasureView[];
   helpers: { gray: Uint8Array; position: [number, number, number]; quat: [number, number, number, number]; f: number }[];
 }
@@ -303,7 +305,7 @@ function preparePictures(m: MeasureRequest): { cams: PosedPicture[]; extra: Pose
   const cams = m.views.map((v) => {
     const gray = new Float32Array(w * h);
     for (let i = 0; i < gray.length; i++) gray[i] = 0.3 * v.rgb[i * 3] + 0.59 * v.rgb[i * 3 + 1] + 0.11 * v.rgb[i * 3 + 2];
-    return { ...posed(soft(gray, w, h), v.position, v.quat, v.f), detail: v.detail, turned: m.turned };
+    return { ...posed(soft(gray, w, h), v.position, v.quat, v.f), detail: v.detail, turned: m.turned, big: m.big };
   });
   const extra = m.helpers.map((v) => posed(soft(Float32Array.from(v.gray), w, h), v.position, v.quat, v.f));
   return { cams, extra };

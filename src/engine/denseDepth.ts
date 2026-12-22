@@ -18,12 +18,17 @@ export interface PosedPicture {
   detail?: boolean;
   /** An item that was turned by hand */
   turned?: boolean;
+  /** Something big and most likely shiny, like a car */
+  big?: boolean;
 }
 
 // How little contrast already counts as something to measure with, and how strongly neighbours are held together.
 // The keen setting brings out raised print from close by. From farther off it follows picture noise: it ate dark corners
 const STEADY = { faint: 25, hold: 1, least: 8, passes: 4 };
 const KEEN = { faint: 2, hold: 0.4, least: 1, passes: 2 };
+
+// Paint and windows of a car show the sky and the trees, and matching those puts dents into it. So only strong edges count
+const SHINY = { faint: 1500, hold: 2, least: 8, passes: 4 };
 
 const LABELS = 21;
 const MID = (LABELS - 1) / 2;
@@ -67,7 +72,7 @@ export function measureDepth(
   some.sort((a, b) => a - b);
   const z0 = 1 / Math.max(1e-3, some[some.length >> 1]);
   const R = own.rot;
-  const { faint, hold, least, passes } = own.detail ? KEEN : STEADY;
+  const { faint, hold, least, passes } = own.detail ? KEEN : own.big ? SHINY : STEADY;
   const ocx = (w - 1) / 2;
   const ocy = (h - 1) / 2;
   const ow = w;

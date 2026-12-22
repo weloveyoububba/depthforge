@@ -14,6 +14,14 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-22, owner's Claude, v36: smoother cars, and the app updates itself
+- **Why:** a second car scan (made with v34) showed a doubled wheel and dented doors when rebuilt with v35. And twice the owner tested an old version without knowing.
+- **Cars** (only for `plan.big`): up to 36 views instead of 28, and pictures that show only part of the car are used wherever no whole view exists (`scanPlan.ts`). `denseDepth.ts` has a SHINY setting: only strong edges count, as matching reflections put dents into paint and windows.
+- **Updates:** new `freshVersion.ts`. When a new version has arrived, the page reloads by itself if nothing was touched yet; otherwise a button "New version ready. Tap to update" appears, never over the camera. It also asks for a new version whenever the app comes back to the front.
+- **Tested:** both car scans replayed; a normal scan comes out exactly as in v35; both ways of updating in Chromium.
+- **Not tested:** a real iPhone.
+- **Weak:** mirrors still lie flat, the shape is soft, the roof is a plain lid, sun glare can leave a ragged corner.
+
 ### 2026-12-22, owner's Claude, v35: big things you walk round, like a car
 - **Why:** the owner's first car scan came out flat and narrow, with only one good side. The recording itself was fine.
 - **Seen as an item:** `scanPlan.ts` took anything wider than 0.95 of the walking distance for a room. If it was walked round on (nearly) all sides, up to 1.5 is now an item (`circled`, `big`). Partial side views are used where no picture shows the whole thing.

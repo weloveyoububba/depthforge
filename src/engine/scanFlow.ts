@@ -270,7 +270,7 @@ export async function buildScan(
 
   // --- 2. The pictures the model is made of
   const made: { view: MeasureView; frame: DepthFrame }[] = [];
-  const request: MeasureRequest = { w, h, views: [], helpers: [] };
+  const request: MeasureRequest = { w, h, big: track.plan.big, views: [], helpers: [] };
   const waiting: { at: number; picture: Pixels }[] = [];
   if (item) {
     const size = 448;
