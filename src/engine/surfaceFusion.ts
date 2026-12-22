@@ -1,9 +1,14 @@
 import * as THREE from 'three';
 import { liftOffGround } from './floorCut';
 import { smoothRound } from './roundShapes';
+import { layFlat } from './flatFaces';
+import { buildSolid, emptyBy } from './solidItem';
 import type { DepthFrame, ReconstructionSettings } from '../types/studio';
 import { diffuseDepthMap, snapDepthToColorSilhouettes } from './depthEngine';
+import { alignPrint } from './alignPrint';
+import { evenLight, preferSharp } from './evenLight';
 import { sampleDepthColormap, srgbToLinear } from './meshBuilder';
+import { layOutPhotos, printedEdges } from './photoBorders';
 import {
   computeFrameWorldTransform,
   DEFAULT_FOV_LONG_DEG,
@@ -12,6 +17,7 @@ import {
   type CombinedBuiltGeometryData,
   type CombinedViewGroup,
 } from './sceneFusion';
+import { tell } from './log';
 
 /**
  * Volumetric surface fusion.
@@ -1626,6 +1632,26 @@ function isolateItem(
   return { mesh: whole, centre: mid, radius: box.getSize(p).length() / 2, up: floor?.n ?? null };
 }
 
+/** Without the crumbs beside the largest piece */
+function mainPiece(tri: Uint32Array, nv: number): Uint32Array {
+  const top = Int32Array.from({ length: nv }, (_, i) => i);
+  const find = (a: number): number => {
+    while (top[a] !== a) a = top[a] = top[top[a]];
+    return a;
+  };
+  for (let t = 0; t < tri.length; t += 3) {
+    top[find(tri[t + 1])] = find(tri[t]);
+    top[find(tri[t + 2])] = find(tri[t]);
+  }
+  const faces = new Map<number, number>();
+  for (let t = 0; t < tri.length; t += 3) faces.set(find(tri[t]), (faces.get(find(tri[t])) ?? 0) + 1);
+  const most = Math.max(...faces.values());
+  const main = [...faces].find((f) => f[1] === most)![0];
+  const keep: number[] = [];
+  for (let t = 0; t < tri.length; t += 3) if (find(tri[t]) === main) keep.push(tri[t], tri[t + 1], tri[t + 2]);
+  return Uint32Array.from(keep);
+}
+
 /** Taubin smoothing (shrink-free) inside, plain smoothing along open edges to remove raggedness. */
 function smoothMesh(mesh: RawMesh, iterations: number): void {
   const { pos, tri } = mesh;
@@ -2095,6 +2121,16 @@ export function fuseSurface(
       if (fill) for (const v of views) addHiddenLayer(v);
     }
   }
+  if (!mesh && spot?.turned && frames[0].shadows) {
+    // Turned in the hand: seen from everywhere, and the outlines say where it ends
+    const sealed = buildSolid(views, frames[0].shadows, frames[0].spots ?? new Float32Array(0), spot.centre, spot.radius);
+    if (sealed) {
+      mesh = { pos: sealed.pos, tri: mainPiece(sealed.tri, sealed.pos.length / 3), ghost: new Uint8Array(sealed.pos.length / 3) };
+      voxel = sealed.voxel;
+      item = 'isolated';
+      standing = new THREE.Vector3(...spot.up);
+    }
+  }
   if (!mesh) {
     // Round a scanned thing, show it on a patch of the floor it stands on
     mesh = spot
@@ -2133,7 +2169,15 @@ export function fuseSurface(
   }
   // Bottles, cups and balls: take the scan's bumps out of what is really round
   if (item === 'isolated') calmGravel(mesh);
-  if (item === 'isolated') mesh = smoothRound(mesh, voxel, views, (standing ?? upGuess).toArray());
+  if (item === 'isolated') {
+    const round = smoothRound(mesh, voxel, views, (standing ?? upGuess).toArray());
+    // Boxes and other things with large flat faces the same way
+    if (round === mesh && spot?.turned && frames[0].shadows) {
+      const flat = layFlat(mesh, voxel, emptyBy(frames[0].shadows));
+      tell(`flat faces ${flat.faces}${flat.box ? ', a box' : ''}`);
+      mesh = flat.skin;
+    } else mesh = round;
+  }
   const nv = mesh.ghost.length;
   const nt = mesh.tri.length / 3;
   if (nt === 0) return empty();
@@ -2150,6 +2194,9 @@ export function fuseSurface(
   const { pos, tri } = mesh;
   const nor = vertexNormals(pos, tri);
   const nViews = views.length;
+
+  // An item turned by hand: small slips in following it would show as doubled print
+  if (spot?.turned) alignPrint(views, pos, nor);
 
   // Visibility, sampling position and weight of every vertex in every view
   const vu = new Float32Array(nv * nViews);
@@ -2207,7 +2254,7 @@ export function fuseSurface(
   const zoom = density.map((d, k) => (frames[k].detail && usualDensity > 0 ? Math.max(1, Math.min(4, Math.round(d / usualDensity))) : 1));
 
   // Color of every vertex in every photo, a little softened so noise and small shifts cancel
-  const tone = new Uint8Array(nv * nViews * 3);
+  const tone = spot?.turned ? new Float32Array(nv * nViews * 3) : new Uint8Array(nv * nViews * 3);
   for (let k = 0; k < nViews; k++) {
     const { rgb, w, h } = views[k];
     for (let i = 0; i < nv; i++) {
@@ -2224,8 +2271,12 @@ export function fuseSurface(
     }
   }
 
+  // An item turned by hand was lit differently in every picture: take the light out first
+  const even = spot?.turned ? evenLight(views, calm, vw, tone, vu, vv) : null;
+  if (even) for (let q = 0; q < tone.length; q++) tone[q] *= even[q];
+
   // Level exposure / white balance between photos, using surface seen by several of them
-  if (nViews > 1) {
+  if (nViews > 1 && !even) {
     const step = Math.max(1, Math.floor(nv / 12000));
     const own = new Float64Array(3 * nViews);
     const trust = new Float64Array(nViews);
@@ -2275,7 +2326,7 @@ export function fuseSurface(
   }
 
   // Photos that disagree with what most others show at a spot lose their say there
-  {
+  if (!even) {
     const d2 = new Float64Array(nViews);
     const bright = new Float64Array(nViews);
     for (let i = 0; i < nv; i++) {
@@ -2342,7 +2393,8 @@ export function fuseSurface(
 
   // Sharpness of each photo, judged on the same spots as the others: how much fine contrast it keeps
   const crisp = new Float32Array(nViews).fill(1);
-  {
+  if (even) preferSharp(views, vw, vu, vv, even);
+  else {
     const step = Math.max(1, Math.floor(nv / 30000));
     const ls = new Float64Array(nViews);
     const le = new Float64Array(nViews);
@@ -2385,7 +2437,7 @@ export function fuseSurface(
       }
       for (let k = 0; k < nViews; k++) if (le[k] > 0) crisp[k] += ls[k] / le[k];
     }
-    if ((globalThis as any).__dbg) console.log('crisp', [...crisp].map((v) => v.toFixed(2)).join(' '));
+    tell('crisp', [...crisp].map((v) => v.toFixed(2)).join(' '));
     const top = percentile([...crisp], 0.9);
     for (let k = 0; k < nViews; k++) crisp[k] = Math.exp(3 * Math.min(0, crisp[k] - top));
     for (let k = 0; k < nViews; k++) for (let i = k * nv; i < (k + 1) * nv; i++) vw[i] *= crisp[k];
@@ -2405,7 +2457,7 @@ export function fuseSurface(
         const sharp = (wt / best) ** 4;
         ws += sharp;
         const v = views[k];
-        for (let c = 0; c < 3; c++) base[i * 3 + c] += sharp * v.gain[c] * sample(v.rgb, v.w, vu[k * nv + i], vv[k * nv + i], c);
+        for (let c = 0; c < 3; c++) base[i * 3 + c] += sharp * v.gain[c] * (even ? even[(k * nv + i) * 3 + c] : 1) * sample(v.rgb, v.w, vu[k * nv + i], vv[k * nv + i], c);
       }
       for (let c = 0; c < 3; c++) base[i * 3 + c] /= ws;
       has[i] = 1;
@@ -2536,7 +2588,7 @@ export function fuseSurface(
         }
       }
   }
-  const label = choosePhotos(cost, nViews, adj, 1.2, (t, e, k, l) => {
+  const seam = (t: number, e: number, k: number, l: number): number => {
     let d = 0;
     for (const i of [tri[t * 3 + e], tri[t * 3 + ((e + 1) % 3)]]) {
       const p = k * nv + i;
@@ -2545,7 +2597,12 @@ export function fuseSurface(
       else for (let c = 0; c < 3; c++) d += Math.abs(tone[p * 3 + c] * views[k].gain[c] - tone[q * 3 + c] * views[l].gain[c]);
     }
     return 0.4 + Math.min(2, d / 60);
-  });
+  };
+  // On a hand-turned item the photos agree about brightness, so they can be large, with borders off the print
+  const print = even ? printedEdges(tri, base) : null;
+  const label = print
+    ? layOutPhotos(cost, nViews, adj, UNSEEN, (t, e, k, l) => 3 * (seam(t, e, k, l) + 5 * print[t * 3 + e]))
+    : choosePhotos(cost, nViews, adj, 1.2, seam);
   for (let t = 0; t < nt; t++) if (plain[t] || cost[t * nViews + label[t]] >= UNSEEN) label[t] = -1;
 
   // Emit: vertices are split per photo so each copy carries that photo's texture coordinate
@@ -2666,7 +2723,10 @@ export function fuseSurface(
         uvs[o * 2] = (u + 0.5) / v.w;
         uvs[o * 2 + 1] = 1 - (t + 0.5) / v.h;
       }
-      for (let c = 0; c < 3; c++) tint[o * 4 + c] = Math.max(0.3, Math.min(3, Math.exp(shift[o * 3 + c])));
+      for (let c = 0; c < 3; c++) {
+        const lit = even ? even[(k * nv + i) * 3 + c] ** 2.2 : 1;
+        tint[o * 4 + c] = lit * Math.max(0.3, Math.min(3, Math.exp(shift[o * 3 + c])));
+      }
       tint[o * 4 + 3] = 1;
     } else {
       tint[o * 4] = tint[o * 4 + 1] = tint[o * 4 + 2] = 1;

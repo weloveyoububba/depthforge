@@ -55,8 +55,13 @@ export interface DepthFrame {
   /**
    * A scan made by walking round one thing: where it stands and how big it is.
    * allSides: two scans joined, seen from below too, so there is no floor to cut it at
+   * turned: the item was turned in front of a still phone, so the light stood still as seen from the phone
    */
-  scanItem?: { centre: [number, number, number]; radius: number; up: [number, number, number]; floor: number; allSides?: boolean };
+  scanItem?: { centre: [number, number, number]; radius: number; up: [number, number, number]; floor: number; allSides?: boolean; turned?: boolean };
+  /** With an item turned in the hand, on its first picture only: what the outlines in all pictures prove about where it is not */
+  shadows?: import('../engine/solidItem').Shadow[];
+  /** Likewise: solved spots on it. Place, direction they were seen from, and how sure each is; seven numbers each */
+  spots?: Float32Array;
   /** Taken from close by, for print and small shapes: shows only part of the item, but sharper than the others */
   detail?: boolean;
   /** In a joined scan: the floor the item stood on for this picture, below which its camera can say nothing */

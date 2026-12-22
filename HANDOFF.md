@@ -63,6 +63,7 @@ Known issue: glossy tops can still get dark patches, because no photo looks down
 ## 5. Version history (short)
 - v18–v19: older Live Scan; multiple laps made it worse.
 - **v20**: the new pipeline above. **v21**: no-sensor tracking. **v22**: new texture/colour work; outline-rim removal dropped (it was deleting thin legs); GitHub Pages; status bar fix; header fits on small phones.
+- **v32**: scan an item in your hand. **v31**: close-up detail. **v30**: round items come out round. **v26–v29**: see NOTES.md.
 - **v23**: sharp textures for up to 64 views. **v24**: shiny-top fixes in 4/8-photo. **v25**: caching and offline improvements.
 
 ## 6. What the owner wants (his words, roughly)
@@ -75,12 +76,15 @@ His recent requests:
 - **a hand-held mode: pick the item up, turn and flip it in front of the phone, and the app ignores the hand and background and builds the whole item, bottom included.**
 
 ## 7. Work in progress (owner's Claude). Please don't duplicate.
-- **Hand-held "turn it in my hand" scan.** Prototype only, not in the app yet. Approach:
-  - Google **MediaPipe Hands** (npm `@mediapipe/hands`, loadable from jsDelivr) finds the hand; it found the hand in 100% of the frames of a real test video.
-  - AI depth removes the background (plane fit) and keeps what lies in front of the hand.
-  - GrabCut refines the cut-out.
-  - Tracking: ORB features plus an incremental point map (PnP), with a planar-safe start (homography + essential), then bundle adjustment.
-  - Possible upgrade: SlimSAM (Segment Anything, 5.5 MB, transformers.js) prompted with item and hand points.
+- **Hand-held "turn it in my hand" scan.** In the app since v32 (Live Scan → "In my hand"). The chain, all on the phone:
+  1. `itemOutline.ts`: EdgeTAM cuts the tapped item out of about 7 pictures a second, hand and room left out.
+  2. `spotTrack.ts`: LocoTrack follows spots on the item through every picture, with extra ones around quick flips.
+  3. `handSolve.ts` + `handTrack.ts`: how the item was turned, from those spots and classic details together.
+  4. `outlineAlign.ts`: every picture put exactly in place by its outline, as all outlines belong to one shape.
+  5. `scanMeasure.ts`: true distances, tied to what the outlines fix.
+  6. `solidItem.ts`: one closed skin that most pictures agree with. Fingers count as "can't see here", the room as "nothing is here".
+  7. `roundShapes.ts` / `flatFaces.ts`: round things round, flat faces flat, boxes square. Then colours as in any scan.
+  - Both AIs live in `public/models/` (Apache-2.0, see NOTICE there) and run in `outlineWorker.ts`.
 - **Speeding up** Live Scan and 4/8-photo builds.
 - **"Flip and scan again"** second lap for Live Scan, and an **optional top photo** for 4/8-photo.
 

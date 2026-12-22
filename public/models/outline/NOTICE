@@ -1,0 +1,7 @@
+EdgeTAM by Meta Platforms, Inc. (Reality Labs)
+Licensed under the Apache License, Version 2.0 (see LICENSE beside this file).
+Source: https://github.com/facebookresearch/EdgeTAM
+
+Changed by the DepthForge 3D project: the four parts of the model (picture encoder, memory attention,
+mask decoder and memory encoder) were joined into one ONNX file (onnx/model.onnx), and its weights are
+stored at half precision. The sums are still done at full precision.

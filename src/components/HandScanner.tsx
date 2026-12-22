@@ -1,0 +1,679 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { Check, Pause, Play, RotateCcw } from './icons';
+import { SaveFileButton } from './SaveFileButton';
+import type { StudioScene } from '../types/studio';
+import { aiIsFast, estimateFrameDepth, releaseAi } from '../engine/depthEngine';
+import { measureScanInBackground, solveHandInBackground, alignOutlinesInBackground } from '../engine/fusionClient';
+import { HandRecorder, RATE, withLoad } from '../engine/handRecorder';
+import { dropHand, keepHand, keptHand, noteHand, type KeptHand } from '../engine/handKeep';
+import { packHand } from '../engine/handFile';
+import { buildHandScan, type HandPicture } from '../engine/handScan';
+import { HandCoach } from '../engine/handWatch';
+import { isOn, type Outline, type Tap } from '../engine/itemOutline';
+import { Outliner, SpotFollower } from '../engine/outlineClient';
+import type { Pixels } from '../engine/scanFlow';
+import type { ScanOutcome } from '../engine/scanSolver';
+import type { PhoneSensorTracker } from '../engine/sensorTracker';
+import { stayAwake } from '../engine/stayAwake';
+
+export interface HandJob {
+  share: number;
+  label: string;
+  secondsLeft: null;
+}
+
+interface HandScannerProps {
+  /** The live camera picture, shown by the scanner behind this one */
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  sensorRef: React.RefObject<PhoneSensorTracker | null>;
+  cameraReady: boolean;
+  depthScale: number;
+  /** Null when the AI is ready to use, otherwise what is wrong */
+  checkAi: () => Promise<string | null>;
+  /** Switched off while the item is built, and on again for another try */
+  onCamera: (on: boolean) => void;
+  /** What the progress card shows; null puts it away */
+  onJob: (job: HandJob | null) => void;
+  onFinishScan: (scene: StudioScene, photogrammetry: undefined, outcome: ScanOutcome) => void | Promise<void>;
+  /** Gets the recording for saving with the result, for testing */
+  onKeepScan?: (scan: Blob | null) => void;
+  /** Back to choosing how to scan */
+  onBack: () => void;
+}
+
+type Phase = 'aim' | 'check' | 'film' | 'pause' | 'full' | 'build' | 'lost';
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+function paint(p: Pixels, long: number): HTMLCanvasElement {
+  const k = Math.min(1, long / Math.max(p.width, p.height));
+  const whole = document.createElement('canvas');
+  whole.width = p.width;
+  whole.height = p.height;
+  whole.getContext('2d')!.putImageData(new ImageData(p.data as Uint8ClampedArray<ArrayBuffer>, p.width, p.height), 0, 0);
+  if (k === 1) return whole;
+  const out = document.createElement('canvas');
+  out.width = Math.round(p.width * k);
+  out.height = Math.round(p.height * k);
+  const pen = out.getContext('2d')!;
+  pen.imageSmoothingQuality = 'high';
+  pen.drawImage(whole, 0, 0, out.width, out.height);
+  whole.width = 0;
+  return out;
+}
+
+/** Everything but the item, darkened, and a bright line round it */
+function drawOutline(o: Outline, w: number, h: number): string {
+  const c = document.createElement('canvas');
+  const k = Math.min(1, 720 / Math.max(w, h));
+  c.width = Math.round(w * k);
+  c.height = Math.round(h * k);
+  const g = c.getContext('2d')!;
+  const px = g.createImageData(c.width, c.height);
+  const on = (x: number, y: number) => isOn(o, (x + 0.5) / k, (y + 0.5) / k);
+  for (let y = 0; y < c.height; y++)
+    for (let x = 0; x < c.width; x++) {
+      const i = (y * c.width + x) * 4;
+      if (!on(x, y)) px.data.set([4, 6, 10, 165], i);
+      else if (!on(x - 2, y) || !on(x + 2, y) || !on(x, y - 2) || !on(x, y + 2)) px.data.set([34, 211, 238, 255], i);
+    }
+  g.putImageData(px, 0, 0);
+  const url = c.toDataURL('image/png');
+  c.width = 0;
+  return url;
+}
+
+/**
+ * Scanning an item in the hand: the phone stays where it is, the person taps the item and turns it. Everything on
+ * the screen from that tap to the finished pictures, laid over the scanner's camera picture.
+ */
+export const HandScanner: React.FC<HandScannerProps> = ({
+  videoRef,
+  sensorRef,
+  cameraReady,
+  depthScale,
+  checkAi,
+  onCamera,
+  onJob,
+  onFinishScan,
+  onKeepScan,
+  onBack,
+}) => {
+  const [phase, setPhaseState] = useState<Phase>('aim');
+  const phaseRef = useRef<Phase>('aim');
+  const setPhase = (p: Phase) => {
+    phaseRef.current = p;
+    setPhaseState(p);
+  };
+  const [advice, setAdvice] = useState<{ line: string; warn: boolean }>({ line: '', warn: false });
+  const [count, setCount] = useState(0);
+  const [seconds, setSeconds] = useState(0);
+  const [note, setNote] = useState<string | null>(null);
+  /** Where the tap was on the screen, to show it was understood */
+  const [mark, setMark] = useState<{ x: number; y: number } | null>(null);
+  const recorderRef = useRef<HandRecorder>(null as unknown as HandRecorder);
+  recorderRef.current ??= new HandRecorder();
+  const coachRef = useRef(new HandCoach());
+  const tapsRef = useRef<Tap[]>([]);
+  const [taps, setTaps] = useState(0);
+  /** What the taps so far mean, to tell a tap on the item from one beside it */
+  const outlineRef = useRef<Outline | null>(null);
+  /** The last recording, to send in when it could not be built */
+  const keptRef = useRef<Blob | null>(null);
+  const outlinerRef = useRef<Outliner>(null as unknown as Outliner);
+  outlinerRef.current ??= new Outliner();
+  const followerRef = useRef<SpotFollower | null>(null);
+  /** How far the outline AI is with opening; null once it is ready */
+  const [opening, setOpening] = useState<string | null>('Getting the outline AI ready');
+  /** The graphics chip can't be used here, so everything takes many times as long */
+  const [slow, setSlow] = useState(false);
+  /** The tapped picture, with what will be scanned marked on it */
+  const [still, setStill] = useState<{ url: string; box: DOMRect; marked: string | null; busy: boolean } | null>(null);
+  /** Moment the recording began, as the clock of performance.now() */
+  const beganRef = useRef(0);
+  const lastRef = useRef(-1);
+  /** Seconds filmed, without the pauses */
+  const filmedRef = useRef(0);
+  /** Goes up whenever running work should give up */
+  const sessionRef = useRef(0);
+  /** A recording that was still being built when the page went away */
+  const [left, setLeft] = useState<{ kept: KeptHand; file: File } | null>(null);
+
+  const takePicture = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || phaseRef.current !== 'film') return;
+    const time = (performance.now() - beganRef.current) / 1000;
+    // The camera's pictures come a little early or late, so half of one is let through
+    if (lastRef.current >= 0 && time - lastRef.current < 1 / RATE - 0.012) return;
+    const sensor = sensorRef.current?.getTelemetry();
+    const sensed = sensor && (sensor.hasOrientation || sensor.hasGyro);
+    const recorder = recorderRef.current;
+    const look = recorder.take(video, time, sensed ? sensor.quaternion.clone() : null);
+    if (!look) return;
+    if (lastRef.current >= 0) filmedRef.current += Math.min(0.5, time - lastRef.current);
+    lastRef.current = time;
+    const said = coachRef.current.say(look, sensed ? sensor.angularSpeedDegPerSec : null, time);
+    setAdvice((was) => (was.line === said.line ? was : said));
+    if (recorder.shots.length % 4 === 1) {
+      setCount(recorder.shots.length);
+      setSeconds(filmedRef.current);
+    }
+    if (recorder.filled >= 1) setPhase('full');
+  }, [videoRef, sensorRef]);
+
+  // Every new camera picture is offered to the recorder
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!cameraReady || !video) return;
+    let over = false;
+    let handle = 0;
+    const byFrame = 'requestVideoFrameCallback' in video;
+    const next = () => {
+      if (over) return;
+      handle = byFrame ? video.requestVideoFrameCallback(tick) : window.requestAnimationFrame(tick);
+    };
+    const tick = () => {
+      takePicture();
+      next();
+    };
+    next();
+    return () => {
+      over = true;
+      if (byFrame) video.cancelVideoFrameCallback(handle);
+      else window.cancelAnimationFrame(handle);
+    };
+  }, [cameraReady, takePicture, videoRef]);
+
+  // A phone that dims or locks half way would end the recording
+  const awake = phase === 'aim' || phase === 'film' || phase === 'build';
+  useEffect(() => (awake ? stayAwake() : undefined), [awake]);
+
+  // Another app in front stops the camera, so the recording waits too
+  useEffect(() => {
+    const hide = () => {
+      if (document.visibilityState !== 'visible' && phaseRef.current === 'film') setPhase('pause');
+    };
+    document.addEventListener('visibilitychange', hide);
+    return () => document.removeEventListener('visibilitychange', hide);
+  }, []);
+
+  const openOutliner = useCallback(() => {
+    setOpening('Getting the outline AI ready');
+    outlinerRef.current.open((share) => setOpening(share < 0.995 ? `Getting the outline AI ready, ${Math.round(share * 100)}%` : 'Starting the outline AI')).then(
+      () => {
+        setSlow(outlinerRef.current.slow);
+        setOpening(null);
+      },
+      (err) => {
+        console.warn('Outline AI unavailable:', err);
+        setOpening("The outline AI couldn't load. Check your connection, then go back and try again");
+      }
+    );
+  }, []);
+
+  useEffect(() => {
+    openOutliner();
+    return () => {
+      sessionRef.current++;
+      recorderRef.current.clear();
+      outlinerRef.current.close();
+      followerRef.current?.close();
+    };
+  }, [openOutliner]);
+
+  useEffect(() => {
+    let over = false;
+    void keptHand().then((kept) => {
+      if (over || !kept) return;
+      const copy = packHand(withLoad(kept.pictures), kept.taps, 'hand', kept.step);
+      setLeft({ kept, file: new File([copy], 'hand-recording.dfscan', { type: copy.type }) });
+    });
+    return () => {
+      over = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const url = still?.url;
+    return url ? () => URL.revokeObjectURL(url) : undefined;
+  }, [still?.url]);
+
+  const reset = () => {
+    sessionRef.current++;
+    setStill(null);
+    recorderRef.current.clear();
+    coachRef.current = new HandCoach();
+    tapsRef.current = [];
+    setTaps(0);
+    outlineRef.current = null;
+    lastRef.current = -1;
+    filmedRef.current = 0;
+    setCount(0);
+    setSeconds(0);
+    setMark(null);
+    setNote(null);
+    setPhase('aim');
+  };
+
+  /** Marks what the taps so far mean, on the picture they were made in */
+  const showOutline = async (blob: Blob, w: number, h: number) => {
+    const mine = ++sessionRef.current;
+    setStill((was) => was && { ...was, busy: true });
+    try {
+      const o = await outlinerRef.current.outline(blob, tapsRef.current);
+      if (mine !== sessionRef.current) return;
+      setNote(o ? null : "Couldn't make out an item there. Tap its middle");
+      if (o) outlineRef.current = o;
+      else tapsRef.current.pop();
+      setTaps(tapsRef.current.length);
+      setStill((was) => was && { ...was, busy: false, marked: o ? drawOutline(o, w, h) : was.marked });
+    } catch (err) {
+      if (mine !== sessionRef.current) return;
+      console.warn('Outline failed:', err);
+      reset();
+      setNote('That did not work. Tap your item again');
+      outlinerRef.current.close();
+      openOutliner();
+    }
+  };
+
+  const handleTap = async (e: React.MouseEvent<HTMLElement>) => {
+    const video = videoRef.current;
+    if (!video || (phase === 'aim' ? video.readyState < 2 || opening !== null : phase !== 'check' || !still || still.busy)) return;
+    const box = still?.box ?? video.getBoundingClientRect();
+    // The picture fills the box and is cropped evenly, like object-fit: cover
+    const fit = Math.max(box.width / video.videoWidth, box.height / video.videoHeight);
+    const along = (at: number, from: number, size: number, full: number) =>
+      Math.max(0, Math.min(1, ((at - from - size / 2) / fit + full / 2) / full));
+    const tap = {
+      x: along(e.clientX, box.left, box.width, video.videoWidth),
+      y: along(e.clientY, box.top, box.height, video.videoHeight),
+    };
+    setMark({ x: e.clientX, y: e.clientY });
+    const recorder = recorderRef.current;
+    if (phase === 'aim') {
+      recorder.watch.start(tap);
+      beganRef.current = performance.now();
+      // The very picture that was tapped comes first, as the tapped point belongs to it
+      const sensor = sensorRef.current?.getTelemetry();
+      if (!recorder.take(video, 0, sensor && (sensor.hasOrientation || sensor.hasGyro) ? sensor.quaternion.clone() : null)) return;
+      tapsRef.current = [tap];
+      setPhase('check');
+      setStill({ url: '', box, marked: null, busy: true });
+      const [first] = await recorder.pictures();
+      if (phaseRef.current !== 'check' || !first) return;
+      setStill({ url: URL.createObjectURL(first.blob), box, marked: null, busy: true });
+      void showOutline(first.blob, first.width, first.height);
+      return;
+    }
+    const first = recorder.shots[0];
+    if (!first?.blob) return;
+    // A dark part belongs to it as well; a bright one doesn't
+    const off = outlineRef.current !== null && isOn(outlineRef.current, tap.x * first.width, tap.y * first.height);
+    tapsRef.current = [...tapsRef.current, { ...tap, off }];
+    void showOutline(first.blob, first.width, first.height);
+  };
+
+  const undoTap = () => {
+    const first = recorderRef.current.shots[0];
+    if (!first?.blob || tapsRef.current.length < 2 || still?.busy) return;
+    tapsRef.current = tapsRef.current.slice(0, -1);
+    setMark(null);
+    void showOutline(first.blob, first.width, first.height);
+  };
+
+  const begin = () => {
+    setStill(null);
+    setMark(null);
+    setNote(null);
+    // The clock goes on from the tapped picture, so the gap shows
+    lastRef.current = -1;
+    setAdvice({ line: 'Turn it slowly, all the way round', warn: false });
+    setPhase('film');
+  };
+
+  /** Builds what was just filmed, or a recording that was left over from before */
+  const finish = async (again: KeptHand | null = null) => {
+    const mine = ++sessionRef.current;
+    const stopped = () => mine !== sessionRef.current;
+    const recorder = recorderRef.current;
+    setPhase('build');
+    setNote(null);
+    onJob({ share: 0, label: 'Checking the AI', secondsLeft: null });
+    const problem = await checkAi();
+    if (stopped()) return;
+    if (problem) {
+      // Never waste a good recording: hold on to it until the AI is there
+      onJob(null);
+      if (again) {
+        setPhase('aim');
+        setNote(`The AI isn't available (${problem})`);
+        return;
+      }
+      setNote(`Your pictures are safe. The AI isn't available (${problem}). Tap Finish to try again.`);
+      setPhase('pause');
+      return;
+    }
+    // Known to work; it is opened again when its turn comes, as two AIs at once are too much for some phones
+    releaseAi();
+    onCamera(false);
+    onJob({ share: 0, label: 'Getting ready', secondsLeft: null });
+    const kept: string[] = [];
+    const marks = [0, 0.22, 0.42, 0.66, 0.77];
+    const spans = [0.22, 0.2, 0.24, 0.11, 0.16];
+    try {
+      const pictures: HandPicture[] = again ? withLoad(again.pictures) : await recorder.pictures();
+      const taps = again ? again.taps : tapsRef.current;
+      const tries = (again?.tries ?? 0) + 1;
+      const copy = packHand(pictures, taps, 'hand', again?.step);
+      keptRef.current = copy;
+      onKeepScan?.(copy);
+      await keepHand(pictures, taps, tries);
+      if (stopped()) return;
+      let at = 0;
+      const began: number[] = [];
+      const made = await buildHandScan(
+        { pictures, taps },
+        {
+          // Where the phone gave up before, it is spared the second time
+          fast: aiIsFast() && again?.step !== 1,
+          stopped,
+          ai: async (p, rgb, gw, gh) => {
+            const small = paint(p, 518);
+            const url = small.toDataURL('image/jpeg', 0.92);
+            small.width = 0;
+            const r = await estimateFrameDepth(url, rgb, gw, gh, 'auto', undefined, true);
+            return r.source === 'ai' ? r.depth : null;
+          },
+          measure: measureScanInBackground,
+          follow: async (list, taps, onStep) => {
+            const got = await outlinerRef.current.follow(list.map((p) => p.blob), taps, onStep);
+            // Its memory is needed for the 3D work
+            outlinerRef.current.close();
+            return got;
+          },
+          spots: async (list, outlines, onStep) => {
+            if (again?.step === 2) return { spots: [] };
+            const follower = new SpotFollower();
+            followerRef.current = follower;
+            try {
+              const spots = await follower.follow(list.map((p) => p.blob), list.map((p) => ({ width: p.width, height: p.height })), outlines, onStep);
+              // Every look takes as long as a run, which is only bearable on a graphics chip
+              return { spots, across: follower.slow ? undefined : (moments) => follower.across(moments), done: () => follower.close() };
+            } catch (err) {
+              // The details in the pictures may still be enough
+              console.warn('Following spots failed:', err);
+              follower.close();
+              return { spots: [] };
+            }
+          },
+          solve: solveHandInBackground,
+          align: alignOutlinesInBackground,
+          keep: async (p) => {
+            const c = paint(p, 2048);
+            const blob = await new Promise<Blob | null>((done) => c.toBlob(done, 'image/jpeg', 0.9));
+            c.width = 0;
+            if (!blob) throw new Error('The phone could not store a picture');
+            kept.push(URL.createObjectURL(blob));
+            return kept[kept.length - 1];
+          },
+          rest: releaseAi,
+          onStep: (step, label, share) => {
+            if (stopped()) return;
+            if (step !== at) {
+              began.push(performance.now());
+              void noteHand((at = step), tries);
+            }
+            onJob({ share: marks[step - 1] + spans[step - 1] * share, label, secondsLeft: null });
+          },
+        },
+        depthScale
+      );
+      if (stopped()) return;
+      if (made && made.frames.length) {
+        const used = new Set(made.frames.map((f) => f.hdTextureUrl));
+        for (const url of kept.splice(0)) if (!used.has(url)) URL.revokeObjectURL(url);
+        recorder.clear();
+        releaseAi();
+        onJob({ share: 0.93, label: 'Building your item', secondsLeft: null });
+        const took = began.map((t, i) => Math.round(((began[i + 1] ?? performance.now()) - t) / 1000));
+        await onFinishScan(
+          {
+            id: `livescan-${Date.now()}`,
+            title: 'Scanned item',
+            kind: 'video',
+            aspectRatio: made.frames[0].width / made.frames[0].height,
+            frames: made.frames,
+            fps: 4,
+            duration: Math.max(0.5, ...made.frames.map((f) => f.timestamp)),
+          },
+          undefined,
+          { quality: 'solid', surfaceGapPct: null, scannedViews: made.filmed, kind: 'item', followed: made.followed, allSides: true, inHand: true, took }
+        );
+        await dropHand();
+        return;
+      }
+    } catch (err) {
+      console.error('Building the item from the hand scan stopped:', err);
+    }
+    for (const url of kept) URL.revokeObjectURL(url);
+    // From here on the screen itself offers the recording
+    await dropHand();
+    if (stopped()) return;
+    onJob(null);
+    setPhase('lost');
+  };
+
+  if (phase === 'build') return null;
+
+  if (phase === 'lost')
+    return (
+      <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center bg-[#090B0F] px-5">
+        <div role="alertdialog" aria-label="Couldn't follow the item" className="w-full max-w-sm rounded-2xl border border-white/12 bg-[#12161E] p-5">
+          <div className="text-base font-semibold text-slate-100">Couldn't follow your item</div>
+          <p className="mt-2 text-sm leading-relaxed text-slate-300">
+            Try again with good light. Hold the item well away from what is behind it, keep the phone still, turn it slowly, and
+            let as much of it show as you can.
+          </p>
+          <div className="mt-5 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                reset();
+                openOutliner();
+                onCamera(true);
+              }}
+              className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 text-sm font-semibold text-slate-950"
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              Try again
+            </button>
+            {keptRef.current && <SaveFileButton file={new File([keptRef.current], 'hand-recording.dfscan', { type: keptRef.current.type })} shareLabel="Save recording" />}
+          </div>
+        </div>
+      </div>
+    );
+
+  if (left && phase === 'aim')
+    return (
+      <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center bg-[#090B0F]/90 px-5">
+        <div role="alertdialog" aria-label="Your last in-hand scan" className="w-full max-w-sm rounded-2xl border border-white/12 bg-[#12161E] p-5">
+          <div className="text-base font-semibold text-slate-100">Your last in-hand scan isn't finished</div>
+          <p className="mt-2 text-sm leading-relaxed text-slate-300">
+            {left.kept.tries < 3
+              ? 'The app was closed while it was being built. The pictures are safe on this phone.'
+              : 'It stopped several times, so this phone may not have enough memory for it. Save the recording to send it in.'}
+          </p>
+          {note && <p className="mt-2 text-sm text-amber-200">{note}</p>}
+          <div className="mt-5 flex flex-col gap-2">
+            {left.kept.tries < 3 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const { kept } = left;
+                  setLeft(null);
+                  void finish(kept);
+                }}
+                className="flex min-h-[46px] items-center justify-center rounded-xl bg-cyan-400 px-4 text-sm font-semibold text-slate-950"
+              >
+                Build it now
+              </button>
+            )}
+            <SaveFileButton file={left.file} shareLabel="Save recording" quiet={left.kept.tries < 3} />
+            <button
+              type="button"
+              onClick={() => {
+                setLeft(null);
+                setNote(null);
+                void dropHand();
+              }}
+              className="flex min-h-[46px] items-center justify-center rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100"
+            >
+              Delete it and scan again
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
+  const line =
+    phase === 'aim'
+      ? cameraReady
+        ? (opening ?? note ?? 'Hold it up, away from what is behind it, then tap it')
+        : 'Starting the camera'
+      : phase === 'check'
+        ? still?.busy
+          ? 'Finding your item'
+          : (note ?? (still?.marked ? 'Only your item should be bright. Tap a spot to add or remove it, then tap Start' : 'Tap your item'))
+      : phase === 'pause'
+        ? (note ?? 'Paused')
+        : phase === 'full'
+          ? "That's all this phone can hold. Tap Finish"
+          : advice.line;
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="Tap your item"
+        disabled={(phase !== 'aim' && phase !== 'check') || !cameraReady}
+        onClick={(e) => void handleTap(e)}
+        className="pointer-events-auto fixed inset-0 z-10 cursor-default"
+      />
+      {still && phase === 'check' && still.url && (
+        <div className="pointer-events-none fixed z-[5] overflow-hidden" style={{ left: still.box.left, top: still.box.top, width: still.box.width, height: still.box.height }}>
+          <img src={still.url} alt="" className="absolute inset-0 h-full w-full object-cover" />
+          {still.marked && <img src={still.marked} alt="What will be scanned" className="absolute inset-0 h-full w-full object-cover" />}
+        </div>
+      )}
+      {mark && still?.busy && (
+        <span
+          className="pointer-events-none fixed z-20 h-16 w-16 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2 border-cyan-300"
+          style={{ left: mark.x, top: mark.y }}
+        />
+      )}
+      <div className="pointer-events-none fixed inset-x-3 top-[calc(max(0.625rem,env(safe-area-inset-top))+64px)] z-20 flex flex-col items-center gap-2">
+        <div
+          role="status"
+          className={`max-w-[26rem] rounded-2xl px-4 py-3 text-center text-lg leading-snug font-semibold text-balance ${
+            phase === 'film' && advice.warn ? 'bg-amber-400 text-slate-950' : 'bg-[#090B0F]/85 text-slate-50'
+          }`}
+        >
+          {line}
+        </div>
+        {slow && phase === 'aim' && opening === null && (
+          <div className="max-w-[26rem] rounded-xl bg-[#090B0F]/85 px-3 py-2 text-center text-sm leading-snug text-amber-200 text-balance">
+            This browser can't use the phone's graphics chip, so building will take very long. An update of the phone may fix that
+          </div>
+        )}
+      </div>
+      <div className="pointer-events-auto relative z-30 mx-auto mt-auto w-full max-w-[780px] px-3 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/12 bg-[#12161E]/95 px-3 py-3 shadow-2xl">
+          {phase === 'check' ? (
+            <>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={reset}
+                  aria-label="Start over"
+                  className="flex min-h-[46px] min-w-[46px] items-center justify-center gap-2 rounded-xl border border-white/12 bg-[#191F2B] px-3.5 text-sm font-medium text-slate-100"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  {taps < 2 && 'Start over'}
+                </button>
+                {taps > 1 && (
+                  <button
+                    type="button"
+                    disabled={still?.busy}
+                    onClick={undoTap}
+                    className="flex min-h-[46px] items-center rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100 disabled:opacity-40"
+                  >
+                    Undo last tap
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={!still?.marked || still.busy}
+                onClick={begin}
+                className="flex min-h-[46px] items-center gap-2 rounded-xl bg-cyan-400 px-6 text-sm font-semibold text-slate-950 disabled:opacity-40"
+              >
+                <Play className="h-4 w-4" aria-hidden="true" />
+                Start
+              </button>
+            </>
+          ) : phase === 'aim' ? (
+            <button
+              type="button"
+              onClick={onBack}
+              className="flex min-h-[46px] items-center gap-2 rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100"
+            >
+              Back
+            </button>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                {phase !== 'full' && (
+                  <button
+                    type="button"
+                    disabled={!cameraReady}
+                    onClick={() => {
+                      setNote(null);
+                      setPhase(phase === 'film' ? 'pause' : 'film');
+                    }}
+                    aria-label={phase === 'film' ? 'Pause' : 'Resume'}
+                    className="flex h-[46px] w-[46px] items-center justify-center rounded-xl border border-white/12 bg-[#191F2B] text-slate-100 disabled:opacity-40"
+                  >
+                    {phase === 'film' ? <Pause className="h-4 w-4" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={reset}
+                  aria-label="Start over"
+                  className="flex h-[46px] w-[46px] items-center justify-center rounded-xl border border-white/12 bg-[#191F2B] text-slate-300"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+              <div className="min-w-0 text-center">
+                <div className="text-base font-semibold tabular-nums text-slate-100">{clock(seconds)}</div>
+                <div className="text-xs tabular-nums whitespace-nowrap text-slate-400">{count} pictures</div>
+              </div>
+              <button
+                type="button"
+                disabled={count < 30}
+                onClick={() => void finish()}
+                className="flex min-h-[46px] items-center gap-2 rounded-xl bg-cyan-400 px-5 text-sm font-semibold text-slate-950 disabled:opacity-40"
+              >
+                <Check className="h-4 w-4" aria-hidden="true" />
+                Finish
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+};

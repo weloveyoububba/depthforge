@@ -104,6 +104,8 @@ export interface MeasureView {
   f: number;
   /** x, y, 1 / distance of solved points */
   dots: Float32Array;
+  /** The same from a rough idea of the shape. Only used to tie the AI's depth to the scene */
+  rough?: Float32Array;
   /** 0 where the picture has nothing to show */
   valid?: Uint8Array;
   /** Taken from close by */
@@ -187,6 +189,14 @@ export async function measureFirst(
       if (x < 0 || y < 0 || x >= w || y >= h) continue;
       d.push(v.near[y * w + x]);
       g.push(v.dots[i + 2]);
+    }
+    // Few points, all on one side perhaps: then a rough idea of the whole shape helps to get scale and slant right
+    if (v.rough) for (let i = 0; i < v.rough.length; i += 3) {
+      const x = Math.round(v.rough[i]);
+      const y = Math.round(v.rough[i + 1]);
+      if (x < 0 || y < 0 || x >= w || y >= h || (v.valid && !v.valid[y * w + x])) continue;
+      d.push(v.near[y * w + x]);
+      g.push(v.rough[i + 2]);
     }
     const line = fitLine(d, g);
     if (!line) {

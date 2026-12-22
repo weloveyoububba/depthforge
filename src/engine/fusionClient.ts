@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import type { DepthFrame } from '../types/studio';
 import { alignPhotoSetForFusion, type CombinedBuiltGeometryData, type PhotogrammetryReport } from './sceneFusion';
 import { buildPhotoObject, type PhotoObjectInput } from './objectFromPhoto';
+import type { Across, TurnInput } from './handSolve';
+import type { HandTrack } from './handTrack';
+import type { AlignInput, Aligned } from './outlineAlign';
 import { applyJoin, type JoinFit } from './scanJoin';
 import type { MeasureRequest, TrackAnswer, TrackRequest } from './scanMeasure';
 import type { RealSize } from './realSize';
@@ -16,7 +19,7 @@ type Stage = (text: string, done?: number, total?: number) => void;
 /** The background process did start, so trying the same again on the page would only freeze it */
 class StoppedPartway extends Error {}
 
-function runInWorker<T>(request: Record<string, unknown>, onStage?: Stage, signal?: AbortSignal): Promise<T> {
+function runInWorker<T>(request: Record<string, unknown>, onStage?: Stage, signal?: AbortSignal, answer?: (question: any) => Promise<unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new StoppedPartway('Stopped'));
     let started = false;
@@ -38,6 +41,8 @@ function runInWorker<T>(request: Record<string, unknown>, onStage?: Stage, signa
       if (m.type === 'ready') {
         started = true;
       } else if (m.type === 'stage') onStage?.(m.text, m.done, m.total);
+      else if (m.type === 'ask')
+        void (answer ? answer(m.question) : Promise.reject(new Error('no one to ask'))).catch(() => null).then((value) => worker.postMessage({ type: 'answer', value }));
       else if (m.type === 'done') finish(() => resolve(m.value));
       else if (m.type === 'failed') fail(m.message);
     };
@@ -116,6 +121,20 @@ export async function measureScanInBackground(request: MeasureRequest, onStage: 
   } catch (err) {
     console.warn('Measuring in parallel failed, using one worker:', err);
     return runInWorker({ type: 'measureScan', request }, onStage);
+  }
+}
+
+/** How an item was turned in the hand, worked out from the spots that were followed and the details in each picture */
+export const solveHandInBackground = (input: TurnInput, onStep: (label: string, share: number) => void, across?: Across): Promise<HandTrack | null> =>
+  runInWorker<HandTrack | null>({ type: 'handSolve', input, ask: Boolean(across) }, (label, done, total) => onStep(label, (done ?? 0) / (total || 1)), undefined, across);
+
+/** The pictures of a turned item put exactly in place by its outlines. Null when it fails: the first guess has to do then */
+export async function alignOutlinesInBackground(input: AlignInput, onStep: (share: number) => void): Promise<Aligned | null> {
+  try {
+    return await runInWorker<Aligned | null>({ type: 'alignOutlines', input }, (_, done, total) => onStep((done ?? 0) / (total || 1)));
+  } catch (err) {
+    console.warn('Fitting the outlines together stopped:', err);
+    return null;
   }
 }
 

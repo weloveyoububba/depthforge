@@ -8,11 +8,28 @@ Claim an area here before you start, and remove your line when you finish.
 | Who | Area / files | Since | Status |
 |---|---|---|---|
 | Owner's Claude | Live Scan quality and tracking: `scanFlow.ts`, `scanTrack.ts`, `scanPlan.ts`, `scanMeasure.ts`, `denseDepth.ts`, `surfaceFusion.ts`, `LiveScanner.tsx` | 2026-12-20 | ongoing |
-| Owner's Claude | New hand-held "turn it in my hand" scan (new `handScan.ts` and related files) | 2026-12-20 | prototyping, not in the app yet |
+| Owner's Claude | "In my hand" scan (`handScan.ts` and related files) | 2026-12-20 | in the app since v32, waiting for a test on a real iPhone |
 | Owner's Claude | 4/8-photo builder: `fourSides*.ts`, `sideDepth.ts`, `sidePaint.ts` | 2026-12-20 | ongoing (optional top photo next) |
 | Triston's Claude | *(claim something here)* | | |
 
 ## Log (newest first)
+
+### 2026-12-22, owner's Claude, v32: scan an item in your hand
+- **What:** Live Scan has a new choice, "In my hand". Hold the item up, tap it, turn it in front of the still phone, change your grip as you like. Hand and room are left out, and every side is built, bottom included. A longer recording gives a better item.
+- **How (all on the phone):**
+  1. `itemOutline.ts`: EdgeTAM cuts the tapped item out of about 7 pictures a second.
+  2. `spotTrack.ts`: LocoTrack follows 112 spots at a time through all pictures, with extra runs around quick flips.
+  3. `handSolve.ts` + `handTrack.ts`: solves stretches, joins them (surest first), then ties sides that were shown twice together. Sides that only look alike are refused by asking LocoTrack whether two moments really show the same side (`SpotWatch.across`).
+  4. `outlineAlign.ts`: puts every picture exactly in place by its outline.
+  5. `scanMeasure.ts`: distances, tied to what the outlines fix.
+  6. `solidItem.ts`: one closed skin. Fingers count as "can't see here", the room as "nothing is here".
+  7. `roundShapes.ts` / new `flatFaces.ts`: round things round, flat faces flat. `alignPrint.ts`, `evenLight.ts`, `photoBorders.ts`: print lined up, light evened out, seams kept off the print. Steps 6 and 7 only run for `scanItem.turned`.
+- **New files:** the above, `HandScanner.tsx` (screens), `handRecorder.ts`, `handWatch.ts` (advice while turning), `handFile.ts` (saving a recording), `handKeep.ts` (a recording stays on the phone until it is built, so a crash can't lose it; the app offers it again and skips the step that failed), `outlineWorker.ts` / `outlineClient.ts` (both AIs), `log.ts`.
+- **Models:** `public/models/outline` (38 MB) and `public/models/spots` (18 MB), Apache-2.0, see NOTICE there. Loaded when first needed, kept in the browser, not in the offline bundle. A changed model needs a new file name, because phones keep the old one.
+- **Also:** `getFovTanXY` in `sceneFusion.ts` now allows up to 130 degrees (was 82), for close-ups of something right in front of the phone.
+- **Tested:** two real videos, start to finish with the app's own code: the owner's bottle (327 of 327 pictures placed) and a small 480 pixel video of a stepper motor (341 of 341). A normal scan of a real chip bag comes out exactly as in v31. In Chromium at 430 x 932, without a graphics chip: two whole scans from tap to result, and closing the app half way and building again.
+- **Not tested:** a real iPhone (time, memory), and the two AIs on a real graphics chip. A check at start-up makes them fall back to the processor if the chip answers wrongly, but that is very slow.
+- **Weak:** glass and mirrors, very plain things without edges or print, items that bend. Without a graphics chip only half the tracking is done, and print can show double at a seam. A thin part can come out a bit thick or wavy (the motor's shaft).
 
 ### 2026-12-21, owner's Claude, v31: close-up detail (print, logos, relief)
 - **What:** after walking round an item, move in close and pass slowly over it. The scanner says so once the circle is full.

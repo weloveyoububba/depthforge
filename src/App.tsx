@@ -27,6 +27,7 @@ import { Viewport3D } from './components/Viewport3D';
 import { StudioDock } from './components/StudioDock';
 import { ImportSheet } from './components/ImportSheet';
 import { LiveScanner } from './components/LiveScanner';
+import { hasKeptHand } from './engine/handKeep';
 import { MotionTrackerModal } from './components/MotionTrackerModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -54,7 +55,7 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v31';
+const APP_VERSION = 'v32';
 
 const INITIAL_SETTINGS: ReconstructionSettings = {
   viewMode: 'mesh',
@@ -91,6 +92,7 @@ export default function App() {
   const [aboutOpen, setAboutOpen] = useState(false);
   /** The last live scan, packed, and the file made from it and its result */
   const [keptScan, setKeptScan] = useState<Blob | null>(null);
+  const tookRef = useRef<number[] | undefined>(undefined);
   const [scanToSave, setScanToSave] = useState<File | null>(null);
   const [liveScanFrames, setLiveScanFrames] = useState<DepthFrame[]>([]);
   const [liveScanIndex, setLiveScanIndex] = useState(0);
@@ -126,6 +128,9 @@ export default function App() {
     progress: 0,
   });
   const [notice, setNotice] = useState<string | null>(null);
+  /** An in-hand scan was still being built when the app was closed */
+  const [unfinishedHand, setUnfinishedHand] = useState(false);
+  useEffect(() => void hasKeptHand().then(setUnfinishedHand), []);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   /** A finished solid, waiting for the tap that saves it */
   const [solidFile, setSolidFile] = useState<File | null>(null);
@@ -696,6 +701,7 @@ export default function App() {
     setSettings((prev) => (prev.invertDepth ? { ...prev, invertDepth: false } : prev));
     setIsPlaying(false);
     setNotice(null);
+    setUnfinishedHand(false);
     setExportFeedback(null);
     setLiveScanFrames([]);
     setLiveScanIndex(0);
@@ -714,7 +720,9 @@ export default function App() {
   const handleFinishLiveScan = useCallback(
     async (finalScene: StudioScene, photogrammetry?: PhotogrammetryReport, outcome?: ScanOutcome) => {
       // The scanner's own progress card stays up until the model is really ready to look at
+      const began = performance.now();
       const built = await buildSurfaceInBackground(finalScene.frames, { ...settingsRef.current, invertDepth: false, itemOnly: true });
+      tookRef.current = outcome?.took && [...outcome.took, Math.round((performance.now() - began) / 1000)];
       const item = built?.item;
       const focused = finalScene.frames.some((f) => f.focusMask);
       if (outcome?.focusPicture?.hdTextureUrl && outcome.focusPicture.focusMask && item !== 'isolated') {
@@ -756,7 +764,9 @@ export default function App() {
         const around = built?.aroundDeg ?? 0;
         const lost = outcome.scannedViews - (outcome.followed ?? outcome.scannedViews);
         setNotice(
-          (outcome.allSides
+          (outcome.inHand
+            ? `Your item, built from ${outcome.followed} pictures of it in your hand.`
+            : outcome.allSides
             ? `Your item from all sides, built from both scans (${finalScene.frames.length} views).`
             : outcome.kind === 'item'
             ? `Your item, built from ${outcome.followed} pictures.` +
@@ -867,7 +877,7 @@ export default function App() {
     const when = new Date();
     const two = (n: number) => String(n).padStart(2, '0');
     const name = `scan-${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())}-${two(when.getHours())}${two(when.getMinutes())}.dfscan`;
-    const note = { app: APP_VERSION, title: scene.title, views: scene.frames.length, triangles: made?.triangleCount, item: made?.item, spot: scene.frames[0]?.scanItem };
+    const note = { app: APP_VERSION, title: scene.title, took: tookRef.current, views: scene.frames.length, triangles: made?.triangleCount, item: made?.item, spot: scene.frames[0]?.scanItem };
     setScanToSave(new File([withResult(keptScan, note, made && { positions: made.positions, indices: made.indices, colors: made.colors })], name, { type: keptScan.type }));
   };
   const livePreviewActive = liveScanOpen && liveScanFrames.length > 0;
@@ -993,6 +1003,27 @@ export default function App() {
         <div className="pointer-events-auto fixed top-16 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-amber-400/30 bg-[#1B1710] px-3 py-1.5 text-xs text-amber-200 shadow-lg">
           <WifiOff className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
           <span>Offline — Using local on-device depth diffusion</span>
+        </div>
+      )}
+
+      {unfinishedHand && !notice && !processing.active && !liveScanOpen && (
+        <div
+          className={`pointer-events-auto fixed left-1/2 z-30 flex w-max max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-white/12 bg-[#12161E] py-2 pr-2 pl-4 text-sm text-slate-200 shadow-xl ${
+            !isOnline ? 'top-28' : 'top-16'
+          }`}
+        >
+          <span>Your last in-hand scan isn't finished</span>
+          <button type="button" onClick={handleStartLiveScan} className="min-h-[36px] shrink-0 rounded-lg bg-cyan-400 px-3 text-xs font-semibold text-slate-950">
+            Open
+          </button>
+          <button
+            type="button"
+            onClick={() => setUnfinishedHand(false)}
+            aria-label="Not now"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-white/8 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 

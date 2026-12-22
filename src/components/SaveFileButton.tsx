@@ -5,6 +5,8 @@ interface SaveFileButtonProps {
   file: File;
   /** What the button says on a phone, where it opens the share sheet */
   shareLabel?: string;
+  /** Next to a more important button */
+  quiet?: boolean;
   onNote?: (text: string) => void;
 }
 
@@ -14,7 +16,7 @@ const megabytes = (bytes: number) => `${Math.max(0.1, bytes / 1e6).toFixed(1)} M
  * Hands over a finished file on its own tap. Making the file takes a while, and iPhone only opens its share sheet
  * (or accepts a download) straight from a tap, not some seconds after one.
  */
-export const SaveFileButton: React.FC<SaveFileButtonProps> = ({ file, shareLabel = 'Share file', onNote }) => {
+export const SaveFileButton: React.FC<SaveFileButtonProps> = ({ file, shareLabel = 'Share file', quiet = false, onNote }) => {
   const [link, setLink] = useState<string | null>(null);
 
   useEffect(() => {
@@ -36,7 +38,9 @@ export const SaveFileButton: React.FC<SaveFileButtonProps> = ({ file, shareLabel
     }
   };
 
-  const look = 'flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 text-sm font-semibold whitespace-nowrap text-slate-950';
+  const look = `flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm whitespace-nowrap ${
+    quiet ? 'border border-white/12 bg-[#191F2B] font-medium text-slate-100' : 'bg-cyan-400 font-semibold text-slate-950'
+  }`;
   return link ? (
     <a href={link} download={file.name} className={look}>
       <Download className="h-4 w-4" aria-hidden="true" />

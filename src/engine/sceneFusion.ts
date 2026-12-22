@@ -34,7 +34,8 @@ export function getFovTanXY(
   height: number,
   fovLongDeg = DEFAULT_FOV_LONG_DEG
 ): { tanX: number; tanY: number } {
-  const clampedFov = Math.max(6, Math.min(82, Number.isFinite(fovLongDeg) ? fovLongDeg : DEFAULT_FOV_LONG_DEG));
+  // A close-up of something right in front of the phone is wider than any phone camera's own picture
+  const clampedFov = Math.max(6, Math.min(130, Number.isFinite(fovLongDeg) ? fovLongDeg : DEFAULT_FOV_LONG_DEG));
   const tanHalf = Math.tan(THREE.MathUtils.degToRad(clampedFov * 0.5));
   const aspect = width / Math.max(1, height);
   if (aspect >= 1) {

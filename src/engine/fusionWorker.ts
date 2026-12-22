@@ -6,9 +6,12 @@ import { gradeFusion, solveScanViews } from './scanSolver';
 import { buildPhotoObject } from './objectFromPhoto';
 import { buildFromSpots } from './photoSides';
 import { fuseSurface } from './surfaceFusion';
+import { solveTurning } from './handSolve';
+import { alignOutlines } from './outlineAlign';
 import { findJoin } from './scanJoin';
 import { makeSolid, solidToStl } from './solidMesh';
 import { measureFirst, measureSecond, measureViews, trackAndPlan } from './scanMeasure';
+import type { Crossed } from './spotTrack';
 
 /** Runs the heavy 3D work off the page so the screen keeps responding and progress keeps moving. */
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -17,8 +20,21 @@ type Tagged = DepthFrame & { tag: number };
 const slim = (frames: DepthFrame[]) =>
   frames.map((f) => ({ tag: (f as Tagged).tag, capturePose: f.capturePose, solvedPoints: f.solvedPoints }));
 
+/** Waiting for the page to answer a question: it holds the tracking AI */
+let asked: ((value: any) => void) | null = null;
+const ask = <T,>(question: unknown): Promise<T | null> =>
+  new Promise((done) => {
+    asked = done;
+    scope.postMessage({ type: 'ask', question });
+  });
+
 scope.onmessage = async (event: MessageEvent<any>) => {
   const m = event.data;
+  if (m.type === 'answer') {
+    asked?.(m.value);
+    asked = null;
+    return;
+  }
   const stage = (text: string) => scope.postMessage({ type: 'stage', text });
   try {
     if (m.type === 'solveScan') {
@@ -39,6 +55,12 @@ scope.onmessage = async (event: MessageEvent<any>) => {
       const tick = async (a: number) => (scope.postMessage({ type: 'stage', text: 'view', done: a }), true);
       const value = m.found ? await measureSecond(m.request, m.found, m.only, tick) : await measureFirst(m.request, m.only, tick);
       scope.postMessage({ type: 'done', value });
+    } else if (m.type === 'handSolve') {
+      const say = async (label: string, share: number) => (scope.postMessage({ type: 'stage', text: label, done: Math.round(share * 1000), total: 1000 }), true);
+      const track = await solveTurning(m.input, say, m.ask ? (moments) => ask<Crossed>(moments) : undefined);
+      scope.postMessage({ type: 'done', value: track });
+    } else if (m.type === 'alignOutlines') {
+      scope.postMessage({ type: 'done', value: await alignOutlines(m.input, async (done, total) => (scope.postMessage({ type: 'stage', text: '', done, total }), true)) });
     } else if (m.type === 'joinScans') {
       scope.postMessage({ type: 'done', value: findJoin(m.a, m.spotA, m.b, m.spotB) });
     } else if (m.type === 'alignPhotos') {

@@ -40,6 +40,8 @@ import type { ScanOutcome } from '../engine/scanSolver';
 import { drawFocusOverlay, findTappedItem, middleOf } from '../engine/focusObject';
 import { packScan } from '../engine/scanFile';
 import { PhoneSensorTracker, type SensorTelemetry } from '../engine/sensorTracker';
+import { HandScanner } from './HandScanner';
+import { hasKeptHand } from '../engine/handKeep';
 
 interface LiveScannerProps {
   open: boolean;
@@ -275,6 +277,10 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
     pickSeqRef.current++;
     setPick(null);
   }, []);
+  /** The item is turned in the hand in front of the phone, instead of the phone walking round it */
+  const [inHand, setInHand] = useState(false);
+  /** Goes up to start the camera afresh */
+  const [cameraRun, setCameraRun] = useState(0);
   const [frameCount, setFrameCount] = useState(0);
   const [captureFlash, setCaptureFlash] = useState(false);
   const [trackingQuality, setTrackingQuality] = useState<string>('Ready');
@@ -347,6 +353,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
   useEffect(() => {
     if (!open) {
       teardownHardware();
+      setInHand(false);
       return;
     }
 
@@ -420,7 +427,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
       cancelled = true;
       teardownHardware();
     };
-  }, [open, teardownHardware, dropPick]);
+  }, [open, cameraRun, teardownHardware, dropPick]);
 
   // Capture a single high-resolution keyframe, anchor jointly to 3D map, and stream live Point Cloud preview
   const captureKeyframe = useCallback(async (isManual = false) => {
@@ -822,14 +829,8 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
     setPick(outlineAt({ ...fresh, depth: { data: res.depth, width: dw, height: dh } }, x, y));
   };
 
-  // Start / Resume Live 3D Scan (activates phone motion sensors inside user gesture)
-  const handleStartOrToggleScan = async () => {
-    if (isScanning) {
-      setIsScanning(false);
-      setStatusNote('Paused. Tap Resume, or Finish');
-      return;
-    }
-
+  /** iPhone asks for the motion sensor only straight from a tap */
+  const startSensor = async () => {
     if (!trackerRef.current) {
       // PhoneSensorTracker already throttles telemetry callbacks to ~8 Hz internally
       const tracker = new PhoneSensorTracker((tel) => {
@@ -839,11 +840,23 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
       const initialTel = await tracker.start();
       setTelemetry(initialTel);
     }
+    return trackerRef.current;
+  };
+
+  // Start / Resume Live 3D Scan (activates phone motion sensors inside user gesture)
+  const handleStartOrToggleScan = async () => {
+    if (isScanning) {
+      setIsScanning(false);
+      setStatusNote('Paused. Tap Resume, or Finish');
+      return;
+    }
+
+    const tracker = await startSensor();
 
     if (framesRef.current.length === 0) {
       scanStartMsRef.current = performance.now();
       lockedGridRef.current = null;
-      trackerRef.current.resetOrigin();
+      tracker.resetOrigin();
     }
 
     setIsScanning(true);
@@ -852,6 +865,16 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
       void captureKeyframe(false);
     }
   };
+
+  // An in-hand scan that was cut short is offered again first
+  useEffect(() => {
+    if (!open || addTo) return;
+    let over = false;
+    void hasKeptHand().then((kept) => !over && kept && setInHand(true));
+    return () => {
+      over = true;
+    };
+  }, [open, addTo]);
 
   // Continuous 60 FPS rAF loop:
   // 1) Streams zero-allocation live IMU orientation directly to Viewport3D's 60 FPS WebGL camera/frustum.
@@ -1479,7 +1502,9 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
           className={expandedCamera ? 'relative h-full w-full' : 'relative aspect-[4/3] w-full'}
           onClick={(e) => void handleFocusTap(e)}
         >
+          {/* Restarted, it gets a new element: iOS 27 draws a second camera stream in the same one too small */}
           <video
+            key={cameraRun}
             ref={videoRef}
             playsInline
             muted
@@ -1495,7 +1520,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
               )}
               {!pick.depth && <div className="absolute inset-0 animate-pulse bg-cyan-400/10" />}
             </>
-          ) : (
+          ) : inHand ? null : (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <div className="h-8 w-8 rounded-full border border-cyan-300/60" />
             </div>
@@ -1503,6 +1528,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
 
           <button
             type="button"
+            hidden={inHand}
             onClick={(e) => {
               e.stopPropagation();
               setExpandedCamera((v) => !v);
@@ -1534,7 +1560,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
                   <span className="mx-1.5" aria-hidden="true">·</span>
                 </>
               )}
-              <span className="text-slate-300">{trackingQuality}</span>
+              <span className="text-slate-300">{inHand ? 'In my hand' : trackingQuality}</span>
             </div>
           </div>
         </div>
@@ -1596,16 +1622,40 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
             <div className="mt-3 text-xs leading-relaxed text-slate-400">
               {job.secondsLeft !== null
                 ? `About ${job.secondsLeft} seconds left in this step. `
-                : 'The whole build takes about 2 to 3 minutes. '}
+                : inHand
+                  ? 'This takes about 5 minutes, more for a long recording. '
+                  : 'The whole build takes about 2 to 3 minutes. '}
               You can put the phone down. Keep this screen open.
             </div>
           </div>
         </div>
       )}
 
+      {inHand && !cameraError && (
+        <HandScanner
+          videoRef={videoRef}
+          sensorRef={trackerRef}
+          cameraReady={cameraReady}
+          depthScale={depthScale}
+          checkAi={checkAi}
+          onCamera={(on) => {
+            if (on) {
+              setCameraRun((n) => n + 1);
+              return;
+            }
+            streamRef.current?.getTracks().forEach((t) => t.stop());
+            streamRef.current = null;
+            setCameraReady(false);
+          }}
+          onJob={setJob}
+          onFinishScan={onFinishScan}
+          onKeepScan={onKeepScan}
+          onBack={() => setInHand(false)}
+        />
+      )}
 
       {/* Bottom Live Scan Controls Dock */}
-      {!cameraError && !job && (
+      {!cameraError && !job && !inHand && (
         <div className="pointer-events-auto relative z-30 mx-auto w-full max-w-[780px] px-3 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
           <div className="overflow-hidden rounded-2xl border border-white/12 bg-[#12161E]/95 shadow-2xl">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 bg-[#0D1017] px-4 py-2 text-xs">
@@ -1633,7 +1683,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
                         : 'Ready. Finishing takes longer on this phone'
                       : ai.state === 'failed'
                         ? `AI not loaded (${ai.note})`
-                        : `AI loading ${ai.note}`}
+                        : `AI loading. ${ai.note}`}
                   </span>
                   {ai.state === 'failed' && !isFinalizing && (
                     <button
@@ -1650,6 +1700,34 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
                 <span className="text-amber-300">Motion sensor is off here, so tracking uses the pictures alone. Move slowly</span>
               )}
             </div>
+
+            {/* Two ways to scan, chosen before starting. The bottom is always added by walking round again */}
+            {!addTo && !isScanning && !isFinalizing && frameCount === 0 && (
+              <div role="radiogroup" aria-label="How to scan" className="flex gap-2 border-b border-white/8 px-3 py-2.5">
+                {([false, true] as const).map((hand) => (
+                  <button
+                    key={String(hand)}
+                    type="button"
+                    role="radio"
+                    aria-checked={inHand === hand}
+                    onClick={() => {
+                      if (!hand) return;
+                      dropPick();
+                      setFocusMode(false);
+                      setExpandedCamera(true);
+                      setInHand(true);
+                      void startSensor();
+                    }}
+                    className={`min-h-[52px] flex-1 rounded-xl border px-2 py-1.5 text-center ${
+                      inHand === hand ? 'border-cyan-400/60 bg-cyan-400/15' : 'border-white/12 bg-[#191F2B]'
+                    }`}
+                  >
+                    <span className="block text-sm font-semibold text-slate-100">{hand ? 'In my hand' : 'It stands still'}</span>
+                    <span className="block text-xs text-slate-300">{hand ? 'You turn the item' : 'You walk around'}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Settings step aside while scanning so the camera view stays clear */}
             {!isScanning && !isFinalizing && frameCount === 0 && (
