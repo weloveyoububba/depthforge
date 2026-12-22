@@ -90,3 +90,8 @@ export const WifiOff = icon('wifi-off', [["path", {"d": "M12 20h.01"}], ["path",
 export const X = icon('x', [["path", {"d": "M18 6 6 18"}], ["path", {"d": "m6 6 12 12"}]]);
 export const ZoomIn = icon('zoom-in', [["circle", {"cx": "11", "cy": "11", "r": "8"}], ["line", {"x1": "21", "x2": "16.65", "y1": "21", "y2": "16.65"}], ["line", {"x1": "11", "x2": "11", "y1": "8", "y2": "14"}], ["line", {"x1": "8", "x2": "14", "y1": "11", "y2": "11"}]]);
 export const ZoomOut = icon('zoom-out', [["circle", {"cx": "11", "cy": "11", "r": "8"}], ["line", {"x1": "21", "x2": "16.65", "y1": "21", "y2": "16.65"}], ["line", {"x1": "8", "x2": "14", "y1": "11", "y2": "11"}]]);
+export const Info = icon('info', [
+  ['circle', { cx: '12', cy: '12', r: '10' }],
+  ['path', { d: 'M12 16v-4' }],
+  ['path', { d: 'M12 8h.01' }],
+]);

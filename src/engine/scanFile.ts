@@ -272,3 +272,19 @@ export async function openScan(file: Uint8Array): Promise<OpenedScan> {
   }
   return { header, pictures };
 }
+
+/**
+ * The saved scan with what was built from it behind it. Readers of the scan stop before the extra part, so older tools
+ * still open the file. The last 12 bytes say where it starts: "DFMODEL1" and its length.
+ */
+export function withResult(scan: Blob, note: Record<string, unknown>, model: { positions: Float32Array; indices: Uint32Array; colors: Float32Array } | null): Blob {
+  const parts = model ? [model.positions, model.indices, model.colors] : [];
+  const head = new TextEncoder().encode(JSON.stringify({ ...note, sizes: parts.map((p) => p.byteLength) }));
+  const size = new Uint8Array(4);
+  new DataView(size.buffer).setUint32(0, head.length, true);
+  const total = 4 + head.length + parts.reduce((n, p) => n + p.byteLength, 0);
+  const end = new Uint8Array(12);
+  end.set(new TextEncoder().encode('DFMODEL1'));
+  new DataView(end.buffer).setUint32(8, total, true);
+  return new Blob([scan, size, head, ...parts.map((p) => p as Float32Array<ArrayBuffer>), end], { type: scan.type });
+}

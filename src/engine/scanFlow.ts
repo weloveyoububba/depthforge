@@ -95,7 +95,7 @@ function resize(p: Pixels, w: number, h: number): Pixels {
   return { data, width: w, height: h };
 }
 
-interface CloseUp {
+export interface CloseUp {
   position: [number, number, number];
   quat: THREE.Quaternion;
   /** Half the field of view, as a tangent */
@@ -103,7 +103,7 @@ interface CloseUp {
 }
 
 /** The same spot, but aimed straight at the item and zoomed in on it */
-function aim(position: [number, number, number], quat: THREE.Quaternion, centre: THREE.Vector3, radius: number): CloseUp {
+export function aim(position: [number, number, number], quat: THREE.Quaternion, centre: THREE.Vector3, radius: number): CloseUp {
   const to = centre.clone().sub(new THREE.Vector3(...position));
   const far = to.length();
   const look = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
@@ -112,7 +112,7 @@ function aim(position: [number, number, number], quat: THREE.Quaternion, centre:
   return { position, quat: q, tan: Math.tan(a) * 1.06 };
 }
 
-function cutOut(p: Pixels, quat: THREE.Quaternion, tanLong: number, c: CloseUp, size: number, valid?: Uint8Array): Pixels {
+export function cutOut(p: Pixels, quat: THREE.Quaternion, tanLong: number, c: CloseUp, size: number, valid?: Uint8Array): Pixels {
   const out = new Uint8ClampedArray(size * size * 4);
   const R = new THREE.Matrix4().makeRotationFromQuaternion(quat.clone().invert().multiply(c.quat)).elements;
   const f = (Math.max(p.width, p.height) - 1) / 2 / tanLong;
@@ -166,7 +166,7 @@ function cutOut(p: Pixels, quat: THREE.Quaternion, tanLong: number, c: CloseUp, 
   return { data: out, width: size, height: size };
 }
 
-const toGray = (rgb: Uint8ClampedArray): Uint8Array => {
+export const toGray = (rgb: Uint8ClampedArray): Uint8Array => {
   const g = new Uint8Array(rgb.length / 3);
   for (let i = 0; i < g.length; i++) g[i] = 0.3 * rgb[i * 3] + 0.59 * rgb[i * 3 + 1] + 0.11 * rgb[i * 3 + 2];
   return g;
@@ -387,7 +387,7 @@ export async function buildScan(
   return { frames, kind: item ? 'item' : 'room', track, filmed: shots.length, placed };
 }
 
-function asFrame(w: number, h: number, rgb: Uint8ClampedArray, time: number, v: MeasureView, fov: number, url: string, hw: number, hh: number): DepthFrame {
+export function asFrame(w: number, h: number, rgb: Uint8ClampedArray, time: number, v: MeasureView, fov: number, url: string, hw: number, hh: number): DepthFrame {
   const q = new THREE.Quaternion(...v.quat);
   const look = new THREE.Vector3(0, 0, -BASE_LOOK_DIST).applyQuaternion(q).add(new THREE.Vector3(...v.position));
   return {

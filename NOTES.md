@@ -14,6 +14,14 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-21, owner's Claude, v29: cleaner items, closed bottoms, scan + result in one file
+- **Soft ground:** `src/engine/floorCut.ts` follows a blanket or cushion as a gently bending sheet and keeps only the one piece that stands out of it. Before, bumps in the blanket stayed behind as scraps.
+- **No hollow bottoms or holes:** `cleanMesh` closes every opening of a scanned item, also when a tangled edge breaks the rim. Unfilmed sides get the item's main color, chosen by hue and leaving out deep shadow.
+- **Save scan** moved from the scanner to the result: the pictures are packed at Finish, and the file now ends with the model (`withResult` in `scanFile.ts`).
+- **About box** next to the version (`AboutBox.tsx`): made and developed by T&T Apps.
+- `research/handheld/tracker/`: the new hand-held tracker, working in tests, not in the app.
+- **Tested:** the owner's real phone scan of a chip bag on a blanket (scraps gone, no open edges), synthetic jug, box, shoe, full flow in the app. **Not tested:** v29 on a real iPhone.
+
 ### 2026-12-21, owner's Claude, v28: solid STL export, and "Save scan for testing"
 - **Solid STL:** Export tab, only when an isolated item is shown. `src/engine/solidMesh.ts` makes one sealed skin (winding numbers on a grid, then surface nets), `SolidExport.tsx` asks for the height when the real size is unknown. Single scans get a flat base on the floor they stood on. Runs in the worker.
 - **Save scan for testing:** in the scanner before Finish. One `.dfscan` file (`src/engine/scanFile.ts`) with the pictures, brightness grids, sensor turns and times. Nothing is uploaded; the person shares it themselves. `*.dfscan` is git-ignored: **never commit one**, they are private pictures.

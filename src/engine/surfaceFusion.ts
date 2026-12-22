@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { liftOffGround } from './floorCut';
 import type { DepthFrame, ReconstructionSettings } from '../types/studio';
 import { diffuseDepthMap, snapDepthToColorSilhouettes } from './depthEngine';
 import { sampleDepthColormap, srgbToLinear } from './meshBuilder';
@@ -966,6 +967,7 @@ function cleanMesh(mesh: RawMesh, closeHoles: number, alsoClose?: (loop: number[
   // Walk open edges; whenever the walk returns to a vertex it has visited, that stretch is one hole.
   // Holes that touch at a corner therefore come apart cleanly instead of blocking each other.
   const loops: number[][] = [];
+  const strings: number[][] = [];
   for (const start of nextOf.keys()) {
     while (nextOf.get(start)!.length > 0) {
       const path: number[] = [start];
@@ -973,7 +975,10 @@ function cleanMesh(mesh: RawMesh, closeHoles: number, alsoClose?: (loop: number[
       let cur = start;
       for (;;) {
         const nx = nextOf.get(cur)?.pop();
-        if (nx === undefined) break;
+        if (nx === undefined) {
+          if (path.length > 1) strings.push(path);
+          break;
+        }
         const seenAt = where.get(nx);
         if (seenAt !== undefined) {
           const loop = path.splice(seenAt + 1);
@@ -987,6 +992,34 @@ function cleanMesh(mesh: RawMesh, closeHoles: number, alsoClose?: (loop: number[
           path.push(nx);
           cur = nx;
         }
+      }
+    }
+  }
+  if (alsoClose) {
+    // One tangled edge breaks a rim, and a whole side would stay open for it: tie loose ends that all but meet
+    const apart = (a: number, b: number) => Math.hypot(mesh.pos[a * 3] - mesh.pos[b * 3], mesh.pos[a * 3 + 1] - mesh.pos[b * 3 + 1], mesh.pos[a * 3 + 2] - mesh.pos[b * 3 + 2]);
+    while (strings.length) {
+      const s = strings.pop()!;
+      let len = 0;
+      for (let i = 1; i < s.length; i++) len += apart(s[i - 1], s[i]);
+      const near = (4 * len) / (s.length - 1);
+      const end = s[s.length - 1];
+      let next = -1;
+      let gap = s.length > 8 ? apart(end, s[0]) : Infinity;
+      strings.forEach((o, i) => {
+        const d = apart(end, o[0]);
+        if (d < gap) {
+          gap = d;
+          next = i;
+        }
+      });
+      if (gap > near) continue;
+      if (next < 0) {
+        if (s[0] === end) s.pop();
+        loops.push(s);
+      } else {
+        const [o] = strings.splice(next, 1);
+        strings.push(s.concat(o[0] === end ? o.slice(1) : o));
       }
     }
   }
@@ -2007,15 +2040,14 @@ export function fuseSurface(
         const h = spot.allSides ? Infinity : p.dot(up) - spot.floor;
         return h > above && p.sub(c).addScaledVector(up, -p.dot(up)).length() < spot.radius * 1.1;
       };
-      for (let t = 0; t < tri.length; t += 3) if (ok(tri[t]) && ok(tri[t + 1]) && ok(tri[t + 2])) keep.push(tri[t], tri[t + 1], tri[t + 2]);
+      const lifted = spot.allSides ? null : liftOffGround(pos, tri, spot, above);
+      if (lifted) for (const i of lifted) keep.push(i);
+      else for (let t = 0; t < tri.length; t += 3) if (ok(tri[t]) && ok(tri[t + 1]) && ok(tri[t + 2])) keep.push(tri[t], tri[t + 1], tri[t + 2]);
       if (keep.length > 300) {
-        // Seen from every side, an item has no real openings left: what remains was hidden against the floor both times
+        // An item is a closed thing: what is open was hidden, against the ground most of all. A joined scan has seen
+        // the underside, so there only small openings are left to close
         const span = (loop: number[]): number => new THREE.Box3().setFromPoints(loop.map((i) => new THREE.Vector3().fromArray(pos, i * 3))).getSize(new THREE.Vector3()).length();
-        const cut = cleanMesh(
-          { pos, ghost: mesh.ghost, tri: Uint32Array.from(keep) },
-          close,
-          spot.allSides ? (loop) => span(loop) < spot.radius * 1.3 : undefined
-        );
+        const cut = cleanMesh({ pos, ghost: mesh.ghost, tri: Uint32Array.from(keep) }, close, (loop) => !spot.allSides || span(loop) < spot.radius * 1.3);
         if (cut.tri.length > 300) {
           mesh = cut;
           item = 'isolated';
@@ -2313,18 +2345,29 @@ export function fuseSurface(
       has[i] = 2;
     }
   }
-  // Lids over unfilmed sides get one calm color, the typical color of the surface around them
-  {
-    const near: number[][] = [[], [], []];
-    for (let t = 0; t < tri.length; t += 3) {
-      if (![tri[t], tri[t + 1], tri[t + 2]].some((i) => mesh!.ghost[i] === CAP)) continue;
-      for (let e = 0; e < 3; e++) if (has[tri[t + e]] === 1) for (let c = 0; c < 3; c++) near[c].push(base[tri[t + e] * 3 + c]);
+  // Sides nobody filmed get the item's main color: the one that covers most of it, not a mix of all its colors
+  if (mesh.ghost.includes(CAP)) {
+    // Told apart by hue, leaving out deep shadow, or the shaded sides of a green bag would vote for black
+    const light = (i: number) => base[i * 3] + base[i * 3 + 1] + base[i * 3 + 2];
+    const seen: number[] = [];
+    for (let i = 0; i < nv; i++) if (has[i] === 1) seen.push(i);
+    const least = seen.length ? percentile(seen.map(light), 0.5) * 0.6 : 0;
+    const bins = new Map<number, number[]>();
+    for (const i of seen) {
+      const l = light(i);
+      if (l < least) continue;
+      const k = Math.min(11, Math.floor((base[i * 3] / (l + 1)) * 12)) * 12 + Math.min(11, Math.floor((base[i * 3 + 1] / (l + 1)) * 12));
+      const b = bins.get(k);
+      if (b) b.push(i);
+      else bins.set(k, [i]);
     }
-    if (near[0].length > 0) {
-      const calmTone = near.map((v) => percentile(v, 0.5) * 0.85);
+    let main: number[] = [];
+    for (const b of bins.values()) if (b.length > main.length) main = b;
+    if (main.length > 0) {
+      const tone = [0, 1, 2].map((c) => percentile(main.map((i) => base[i * 3 + c]), 0.5));
       for (let i = 0; i < nv; i++)
         if (mesh.ghost[i] === CAP) {
-          for (let c = 0; c < 3; c++) base[i * 3 + c] = calmTone[c];
+          for (let c = 0; c < 3; c++) base[i * 3 + c] = tone[c];
           has[i] = 3;
         }
     }

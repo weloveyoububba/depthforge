@@ -5,7 +5,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Camera, Crosshair, Scan, WifiOff, X } from './components/icons';
+import { Camera, Crosshair, Info, Scan, WifiOff, X } from './components/icons';
+import { AboutBox } from './components/AboutBox';
+import { SaveScan } from './components/SaveScan';
+import { recallFusedSurface } from './engine/surfaceFusion';
+import { withResult } from './engine/scanFile';
 import type {
   CameraAction,
   CameraPreset,
@@ -50,7 +54,7 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v28';
+const APP_VERSION = 'v29';
 
 const INITIAL_SETTINGS: ReconstructionSettings = {
   viewMode: 'mesh',
@@ -84,6 +88,10 @@ export default function App() {
   const [liveScanOpen, setLiveScanOpen] = useState(false);
   /** The finished item scan that the open scanner adds the bottom to */
   const [flipBase, setFlipBase] = useState<StudioScene | null>(null);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  /** The last live scan, packed, and the file made from it and its result */
+  const [keptScan, setKeptScan] = useState<Blob | null>(null);
+  const [scanToSave, setScanToSave] = useState<File | null>(null);
   const [liveScanFrames, setLiveScanFrames] = useState<DepthFrame[]>([]);
   const [liveScanIndex, setLiveScanIndex] = useState(0);
   const liveSensorQuatRef = useRef<THREE.Quaternion | null>(null);
@@ -680,6 +688,7 @@ export default function App() {
 
   const openScanner = useCallback((base: StudioScene | null) => {
     setFlipBase(base);
+    setKeptScan(null);
     reconSeqRef.current += 1;
     abortControllerRef.current?.abort();
     lastLoadedSourceRef.current = null;
@@ -693,6 +702,7 @@ export default function App() {
     setLiveScanOpen(true);
   }, []);
   const handleStartLiveScan = useCallback(() => openScanner(null), [openScanner]);
+  const closeAbout = useCallback(() => setAboutOpen(false), []);
 
   const handleLiveFramesUpdate = useCallback((frames: DepthFrame[], idx: number) => {
     setLiveScanFrames(frames);
@@ -851,6 +861,15 @@ export default function App() {
   // A scan of one thing that stood on the floor: turned over and scanned again, it gets its bottom too
   const spot = scene?.id.startsWith('livescan-') ? scene.frames[0]?.scanItem : undefined;
   const canAddBottom = Boolean(spot && !spot.allSides && scene!.frames.every((f) => f.distance));
+  const offerScan = () => {
+    if (!keptScan || !scene) return;
+    const made = recallFusedSurface(scene.frames, settings);
+    const when = new Date();
+    const two = (n: number) => String(n).padStart(2, '0');
+    const name = `scan-${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())}-${two(when.getHours())}${two(when.getMinutes())}.dfscan`;
+    const note = { app: APP_VERSION, title: scene.title, views: scene.frames.length, triangles: made?.triangleCount, item: made?.item, spot: scene.frames[0]?.scanItem };
+    setScanToSave(new File([withResult(keptScan, note, made && { positions: made.positions, indices: made.indices, colors: made.colors })], name, { type: keptScan.type }));
+  };
   const livePreviewActive = liveScanOpen && liveScanFrames.length > 0;
   const motionPreviewActive = motionTrackOpen && Boolean(motionPreviewFrame);
   const modalHudActive = liveScanOpen || motionTrackOpen;
@@ -903,7 +922,16 @@ export default function App() {
             <span className="text-sm sm:text-base font-bold tracking-tight text-slate-50 whitespace-nowrap">
               DepthForge 3D
             </span>
-            <span className="text-[11px] font-medium text-slate-400">{APP_VERSION}</span>
+            {/* The tap area is taller and wider than it looks, so a thumb can hit it */}
+            <button
+              type="button"
+              onClick={() => setAboutOpen(true)}
+              aria-label={`About this app, version ${APP_VERSION.slice(1)}`}
+              className="-my-2 -ml-2 flex min-h-[44px] items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-slate-400 hover:text-cyan-300"
+            >
+              <span>{APP_VERSION}</span>
+              <Info className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
 
           {/* Zone 2: Quiet Unboxed Scene Metadata (Zero Pills) */}
@@ -922,14 +950,14 @@ export default function App() {
           </div>
 
           {/* Zone 3: Motion Track + Live Scan Shortcuts + Conditional PWA Install + Primary Import CTA */}
-          <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="pointer-events-auto flex items-center gap-1 min-[380px]:gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton />
             <button
               type="button"
               onClick={handleStartMotionTrack}
               title="3D Motion Tracker (10 FPS)"
               aria-label="Motion tracker"
-              className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-400/40 bg-[#1B1914] px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-amber-200 whitespace-nowrap shrink-0 transition-colors hover:border-amber-300 hover:bg-[#242118]"
+              className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-400/40 bg-[#1B1914] px-2 min-[380px]:px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-amber-200 whitespace-nowrap shrink-0 transition-colors hover:border-amber-300 hover:bg-[#242118]"
             >
               <Crosshair className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
               <span className="hidden min-[560px]:inline">Track</span>
@@ -937,7 +965,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleStartLiveScan}
-              className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-[#121C25] px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-cyan-200 whitespace-nowrap shrink-0 transition-colors hover:border-cyan-300 hover:bg-[#162633]"
+              className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-[#121C25] px-2 min-[380px]:px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-cyan-200 whitespace-nowrap shrink-0 transition-colors hover:border-cyan-300 hover:bg-[#162633]"
             >
               <Scan className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
               <span>
@@ -947,7 +975,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setImportOpen(true)}
-              className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 sm:gap-2 rounded-lg bg-cyan-400 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-slate-950 whitespace-nowrap shrink-0 transition-colors hover:bg-cyan-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
+              className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 sm:gap-2 rounded-lg bg-cyan-400 px-2 min-[380px]:px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-slate-950 whitespace-nowrap shrink-0 transition-colors hover:bg-cyan-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
             >
               <Camera className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
               <span>
@@ -957,6 +985,8 @@ export default function App() {
           </div>
         </header>
       )}
+
+      {aboutOpen && <AboutBox version={APP_VERSION} onClose={closeAbout} />}
 
       {/* Non-intrusive Offline Mode Banner (No pulsating dots) */}
       {!isOnline && (
@@ -994,16 +1024,30 @@ export default function App() {
         </div>
       )}
 
-      {canAddBottom && !modalHudActive && !processing.active && dockCollapsed && (
-        <button
-          type="button"
-          onClick={() => openScanner(scene)}
-          className="pointer-events-auto fixed bottom-[calc(max(0.85rem,env(safe-area-inset-bottom))+72px)] left-1/2 z-20 flex min-h-[44px] -translate-x-1/2 items-center gap-2 rounded-xl border border-cyan-400/40 bg-[#121C25] px-4 text-sm font-medium text-cyan-200 whitespace-nowrap shadow-xl hover:border-cyan-300"
-        >
-          <Scan className="h-4 w-4 text-cyan-400" aria-hidden="true" />
-          <span>Add the bottom</span>
-        </button>
+      {scene?.id.startsWith('livescan-') && (canAddBottom || keptScan) && !modalHudActive && !processing.active && dockCollapsed && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(max(0.85rem,env(safe-area-inset-bottom))+72px)] z-20 flex justify-center gap-2 px-3">
+          {canAddBottom && (
+            <button
+              type="button"
+              onClick={() => openScanner(scene)}
+              className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-xl border border-cyan-400/40 bg-[#121C25] px-4 text-sm font-medium text-cyan-200 whitespace-nowrap shadow-xl hover:border-cyan-300"
+            >
+              <Scan className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+              <span>Add the bottom</span>
+            </button>
+          )}
+          {keptScan && (
+            <button
+              type="button"
+              onClick={offerScan}
+              className="pointer-events-auto flex min-h-[44px] items-center rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100 whitespace-nowrap shadow-xl hover:border-white/30"
+            >
+              Save scan
+            </button>
+          )}
+        </div>
       )}
+      {scanToSave && <SaveScan file={scanToSave} onClose={() => setScanToSave(null)} />}
 
       {/* Processing Progress Modal (Photo AI Depth or Multi-Frame Video Baking) */}
       {processing.active && (
@@ -1097,6 +1141,7 @@ export default function App() {
           setLiveScanFrames([]);
         }}
         addTo={flipBase}
+        onKeepScan={setKeptScan}
         onAddFailed={(why) => {
           setLiveScanOpen(false);
           setLiveScanFrames([]);

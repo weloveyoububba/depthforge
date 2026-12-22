@@ -38,7 +38,7 @@ import { buildScan, type Pixels, type ScanShot } from '../engine/scanFlow';
 import { stayAwake } from '../engine/stayAwake';
 import type { ScanOutcome } from '../engine/scanSolver';
 import { drawFocusOverlay, findTappedItem, middleOf } from '../engine/focusObject';
-import { SaveScan } from './SaveScan';
+import { packScan } from '../engine/scanFile';
 import { PhoneSensorTracker, type SensorTelemetry } from '../engine/sensorTracker';
 
 interface LiveScannerProps {
@@ -55,6 +55,8 @@ interface LiveScannerProps {
   addTo?: StudioScene | null;
   /** The two scans could not be put together; the first one still stands */
   onAddFailed?: (why: string) => void;
+  /** The scan itself, packed before the pictures are let go, to be offered with the result */
+  onKeepScan?: (scan: Blob | null) => void;
 }
 
 const MAX_SCAN_FRAMES = 160;
@@ -217,6 +219,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
   onCancel,
   addTo = null,
   onAddFailed,
+  onKeepScan,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -924,7 +927,6 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
   };
 
   /** The "Save scan for testing" card is open */
-  const [saving, setSaving] = useState(false);
 
   /** Everything fullScan would work from, for the "Save scan for testing" file */
   const collectScan = async () => {
@@ -1102,6 +1104,22 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
     setCameraReady(false);
     setJob({ share: 0, label: 'Getting ready', secondsLeft: null });
     const letSleep = stayAwake();
+    if (onKeepScan) {
+      setJob({ share: 0, label: 'Keeping a copy of your scan', secondsLeft: null });
+      try {
+        const { pictures, info } = await collectScan();
+        const packed = await packScan(pictures, info, () => {}, () => myFinishSession !== sessionIdRef.current);
+        if (myFinishSession === sessionIdRef.current) onKeepScan(packed);
+      } catch (err) {
+        // Only for testing: never let it stand in the way of the model
+        console.warn('Could not keep a copy of the scan:', err);
+        onKeepScan(null);
+      }
+      if (myFinishSession !== sessionIdRef.current) {
+        letSleep();
+        return;
+      }
+    }
     const aiStarted = performance.now();
     let finalFrames = captured;
     let photogrammetry: PhotogrammetryReport | undefined;
@@ -1585,7 +1603,6 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
         </div>
       )}
 
-      {saving && <SaveScan collect={collectScan} onClose={() => setSaving(false)} />}
 
       {/* Bottom Live Scan Controls Dock */}
       {!cameraError && !job && (
@@ -1714,21 +1731,6 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
                   </button>
                 )}
               </div>
-
-              {frameCount > 0 && !isFinalizing && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsScanning(false);
-                    setStatusNote('Paused. Tap Resume, or Finish');
-                    setSaving(true);
-                  }}
-                  className="flex min-h-[46px] items-center gap-1.5 rounded-xl px-2 text-xs font-medium text-slate-300 hover:text-white"
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  <span>Save scan for testing</span>
-                </button>
-              )}
 
               <button
                 type="button"
