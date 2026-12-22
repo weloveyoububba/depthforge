@@ -3,6 +3,8 @@ import type { TrackedScan } from './scanTrack';
 
 /** What was scanned, and which pictures to build it from */
 export interface ScanPlan {
+  /** The item fills most of the circle walked round it, like a car */
+  big?: boolean;
   /** Walked around something: its middle and size. Null for a room or a sweep. */
   item: { centre: [number, number, number]; radius: number; up: [number, number, number]; floor: number } | null;
   /** Pictures the model is built from */
@@ -17,6 +19,9 @@ export interface ScanPlan {
 }
 
 const median = (a: number[]): number => (a.length ? a.sort((p, q) => p - q)[a.length >> 1] : 0);
+
+/** How far from its middle a thing may reach that was walked all the way round, as a share of the distance walked at */
+const LARGE = 0.8;
 
 export function planScan(
   track: TrackedScan,
@@ -54,6 +59,8 @@ export function planScan(
   }
   const reach = median([...deep.values()].map((z) => z(w / 2, h / 2)));
 
+  /** Set when the item fills most of the circle walked round it */
+  let big = false;
   const findItem = (): ScanPlan['item'] => {
     // The point all pictures were aimed at
     const A = new THREE.Matrix3().set(0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -89,6 +96,8 @@ export function planScan(
     const walk = away.map((v) => v.length()).sort((a, b) => a - b);
     const wide = walk[Math.floor(walk.length * 0.8)];
     if (far < wide * 0.72) far = median(walk.filter((d) => d > wide * 0.72));
+    /** Walked all the way round it: then it may fill most of the circle, like a car */
+    let circled = false;
     if (!tapped) {
       const off = median(ids.map((i, k) => Math.hypot(away[k].length() ** 2 - away[k].dot(look[i]) ** 2 > 0 ? Math.sqrt(away[k].length() ** 2 - away[k].dot(look[i]) ** 2) : 0) / Math.max(1e-6, away[k].length())));
       if (off > 0.2) return null;
@@ -98,6 +107,7 @@ export function planScan(
       const other = new THREE.Vector3().crossVectors(up, side);
       const slices = new Set(away.map((v) => Math.floor((Math.atan2(v.dot(other), v.dot(side)) / Math.PI + 1) * 12)));
       if (slices.size < 5) return null;
+      circled = slices.size >= 20;
       // Is there something at that point, or do the pictures look right past it?
       const there: number[] = [];
       for (const [c, z] of deep) {
@@ -146,62 +156,69 @@ export function planScan(
     const other = new THREE.Vector3().crossVectors(up, side);
     const cell = far * 0.025;
     const key = (a: number, b: number, c: number) => `${a},${b},${c}`;
-    const cells = new Map<string, number>();
     const p0 = [P.dot(side), P.dot(other)];
-    for (const p of cloud) {
-      const z = up.dot(p) - floor;
-      const x = p.dot(side) - p0[0];
-      const y = p.dot(other) - p0[1];
-      if (z < far * 0.03 || Math.hypot(x, y) > far * 0.62) continue;
-      const k = key(Math.round(x / cell), Math.round(y / cell), Math.round(z / cell));
-      cells.set(k, (cells.get(k) ?? 0) + 1);
-    }
-    const least = Math.max(2, deep.size / 5);
-    for (const [k, c] of cells) if (c < least) cells.delete(k);
-    let best: string[] = [];
-    let score = 0;
-    const done = new Set<string>();
-    for (const k of cells.keys()) {
-      if (done.has(k)) continue;
-      const group = [k];
-      done.add(k);
-      for (let q = 0; q < group.length; q++) {
-        const [a, b2, c] = group[q].split(',').map(Number);
-        for (let i = -1; i <= 1; i++)
-          for (let j = -1; j <= 1; j++)
-            for (let l = -1; l <= 1; l++) {
-              const m = key(a + i, b2 + j, c + l);
-              if (cells.has(m) && !done.has(m)) {
-                done.add(m);
-                group.push(m);
+    const found = (span: number): { lo: number[]; hi: number[]; size: number[] } | null => {
+      const cells = new Map<string, number>();
+      for (const p of cloud) {
+        const z = up.dot(p) - floor;
+        const x = p.dot(side) - p0[0];
+        const y = p.dot(other) - p0[1];
+        if (z < far * 0.03 || Math.hypot(x, y) > far * span) continue;
+        const k = key(Math.round(x / cell), Math.round(y / cell), Math.round(z / cell));
+        cells.set(k, (cells.get(k) ?? 0) + 1);
+      }
+      const least = Math.max(2, deep.size / 5);
+      for (const [k, c] of cells) if (c < least) cells.delete(k);
+      let best: string[] = [];
+      let score = 0;
+      const done = new Set<string>();
+      for (const k of cells.keys()) {
+        if (done.has(k)) continue;
+        const group = [k];
+        done.add(k);
+        for (let q = 0; q < group.length; q++) {
+          const [a, b2, c] = group[q].split(',').map(Number);
+          for (let i = -1; i <= 1; i++)
+            for (let j = -1; j <= 1; j++)
+              for (let l = -1; l <= 1; l++) {
+                const m = key(a + i, b2 + j, c + l);
+                if (cells.has(m) && !done.has(m)) {
+                  done.add(m);
+                  group.push(m);
+                }
               }
-            }
+        }
+        const mid = group.reduce((m, g) => {
+          const [a, b2] = g.split(',').map(Number);
+          return Math.min(m, Math.hypot(a, b2) * cell);
+        }, Infinity);
+        const s = group.length / (1 + (mid / (far * 0.08)) ** 2);
+        if (group.length >= 6 && s > score) {
+          score = s;
+          best = group;
+        }
       }
-      const mid = group.reduce((m, g) => {
-        const [a, b2] = g.split(',').map(Number);
-        return Math.min(m, Math.hypot(a, b2) * cell);
-      }, Infinity);
-      const s = group.length / (1 + (mid / (far * 0.08)) ** 2);
-      if (group.length >= 6 && s > score) {
-        score = s;
-        best = group;
-      }
-    }
-    if (best.length === 0) return null;
-    const lo = [Infinity, Infinity, Infinity];
-    const hi = [-Infinity, -Infinity, -Infinity];
-    for (const g of best) g.split(',').map(Number).forEach((v, d) => {
-      lo[d] = Math.min(lo[d], (v - 0.5) * cell);
-      hi[d] = Math.max(hi[d], (v + 0.5) * cell);
-    });
-    const size = [hi[0] - lo[0], hi[1] - lo[1], hi[2]];
+      if (best.length === 0) return null;
+      const lo = [Infinity, Infinity, Infinity];
+      const hi = [-Infinity, -Infinity, -Infinity];
+      for (const g of best) g.split(',').map(Number).forEach((v, d) => {
+        lo[d] = Math.min(lo[d], (v - 0.5) * cell);
+        hi[d] = Math.max(hi[d], (v + 0.5) * cell);
+      });
+      return { lo, hi, size: [hi[0] - lo[0], hi[1] - lo[1], hi[2]] };
+    };
+    let whole = found(0.62);
     // Too big to have been walked around: that's furniture along a wall, or the room itself
-    if (!tapped && Math.max(size[0], size[1]) > far * 0.95) return null;
+    const large = Boolean(whole) && Math.max(whole!.size[0], whole!.size[1]) > far * 0.95;
+    if (large && circled) whole = found(LARGE);
+    if (!whole || (!tapped && large && (!circled || Math.max(whole.size[0], whole.size[1]) > far * 1.5))) return null;
+    const { lo, hi, size } = whole;
+    big = large && circled;
     const mid = new THREE.Vector3()
       .addScaledVector(side, (lo[0] + hi[0]) / 2 + p0[0])
       .addScaledVector(other, (lo[1] + hi[1]) / 2 + p0[1])
       .addScaledVector(up, floor + hi[2] / 2);
-    const radius = Math.min(far * 0.62, Math.max(far * 0.08, Math.hypot(...size) / 2 + far * 0.025));
+    const radius = Math.min(far * (big ? LARGE : 0.62), Math.max(far * 0.08, Math.hypot(...size) / 2 + far * 0.025));
     return { centre: [mid.x, mid.y, mid.z], radius, up: [up.x, up.y, up.z], floor };
   };
 
@@ -345,11 +362,17 @@ export function planScan(
     let pool = round.filter((i) => whole(i, 0.85));
     if (pool.length < round.length * 0.4) pool = round.filter((i) => whole(i, 0.5));
     if (pool.length < 6) pool = round;
+    // Few pictures show a car whole from its side, and without the others that side would have none
+    if (big) {
+      const way = (i: number) => at[i].clone().sub(P).normalize();
+      const known = pool.map(way);
+      pool = round.filter((i) => pool.includes(i) || (whole(i, 0.3) && known.every((v) => v.angleTo(way(i)) > 0.12)));
+    }
     const from = new Map(pool.map((i) => [i, at[i].clone().sub(P).normalize()]));
     const views = spread(pool, (a, b) => from.get(a)!.angleTo(from.get(b)!), limits.item, 0.09);
     const rest = pool.filter((i) => !views.includes(i));
     const helpers = spread(rest, (a, b) => from.get(a)!.angleTo(from.get(b)!), limits.helpers, 0.02);
-    return { item, views, helpers, ...pickDetails(item, near, limits.details ?? 0), up: item.up };
+    return { item, views, helpers, ...pickDetails(item, near, limits.details ?? 0), up: item.up, big };
   }
   const apart = (a: number, b: number) => look[a].angleTo(look[b]) + at[a].distanceTo(at[b]) / Math.max(1e-6, reach);
   return { item: null, views: spread(ids, apart, limits.room, 0.12), helpers: [], up: [up.x, up.y, up.z] };

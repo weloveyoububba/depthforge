@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { walkFromDetails } from './walkRound';
 import { fitDisparityLattice } from './bundleAdjust';
 import { measureDepth, type PosedPicture } from './denseDepth';
 import { diffuseDepthMap, snapDepthToColorSilhouettes } from './depthEngine';
@@ -35,7 +36,7 @@ export interface TrackAnswer {
 export async function trackAndPlan(m: TrackRequest, onStage: (text: string) => Promise<boolean>): Promise<TrackAnswer | null> {
   const { w, h } = m;
   const nears = new Map(m.nears);
-  const track = await trackScan(
+  let track = await trackScan(
     m.grays.map((g, i) => ({
       gray: Float32Array.from(g),
       quat: m.quats[i] ? new THREE.Quaternion(...m.quats[i]!) : null,
@@ -56,6 +57,15 @@ export async function trackAndPlan(m: TrackRequest, onStage: (text: string) => P
       }
     return Math.sqrt(s);
   });
+  let plan = planScan(track, nears, w, h, sharp, m.limits, m.tapped);
+  if (plan.big) {
+    const better = await walkFromDetails(track, m.grays, nears, w, h, fitLine, onStage);
+    const next = better && planScan(better, nears, w, h, sharp, m.limits, m.tapped);
+    if (better && next?.item) {
+      track = better;
+      plan = next;
+    }
+  }
   // The studio works at one viewing distance, so bring the scene to that size
   const all: number[] = [];
   track.seen.forEach((s) => {
@@ -64,7 +74,6 @@ export async function trackAndPlan(m: TrackRequest, onStage: (text: string) => P
   if (all.length < 30) return null;
   all.sort((a, b) => a - b);
   let k = BASE_LOOK_DIST / all[all.length >> 1];
-  let plan = planScan(track, nears, w, h, sharp, m.limits, m.tapped);
   if (plan.item) {
     const c = new THREE.Vector3(...plan.item.centre);
     const d = plan.views.map((i) => track.position[i].distanceTo(c)).sort((a, b) => a - b);

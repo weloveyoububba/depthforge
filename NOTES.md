@@ -14,6 +14,14 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-22, owner's Claude, v35: big things you walk round, like a car
+- **Why:** the owner's first car scan came out flat and narrow, with only one good side. The recording itself was fine.
+- **Seen as an item:** `scanPlan.ts` took anything wider than 0.95 of the walking distance for a room. If it was walked round on (nearly) all sides, up to 1.5 is now an item (`circled`, `big`). Partial side views are used where no picture shows the whole thing.
+- **The walk:** new `walkRound.ts` (`walkFromDetails`), only for `plan.big`. It works out the walk again from details recognised by their looks, also between the last pictures and the first, with the solver of the in-hand scan. The small-patch tracking had drifted by 14 % of the circle at the start.
+- **Tested:** the owner's car scan, replayed from the saved file: every picture within about 1 % of what COLMAP finds, all four sides and wheels there. A normal scan of a real chip bag comes out exactly as in v34.
+- **Not tested:** v35 on a real iPhone, or a second car. It adds a minute on the test machine for big things only.
+- **Weak:** the shape is soft: mirrors lie flat against the doors, the sides are a little pinched in the middle. The roof is a plain lid when the phone never sees it.
+
 ### 2026-12-22, owner's Claude, v34: in-hand scan holds up on plain things, and cups come out hollow
 - **Why:** a made-up recording of a coffee mug (plain sides, handle often covered, true turning known) failed in v33: up to 82 degrees wrong. On plain parts the tracking AI follows shading, which stays behind while the item turns, so the turning comes out too small.
 - **Turning** (`handSolve.ts`, `handTrack.ts`, `spotTrack.ts`): firm spots (print, edges) count for more than vague ones, and vague ones only fill in (`firmOnes`, `CARRY`). The lens stays within 9 % of a phone's main camera (`LENS_ROOM`). When details from the start come round in the wrong place, the turn is closed and the error spread out (`closuresOf`, `closed`).
