@@ -10,9 +10,18 @@ Claim an area here before you start, and remove your line when you finish.
 | Owner's Claude | Live Scan quality and tracking: `scanFlow.ts`, `scanTrack.ts`, `scanPlan.ts`, `scanMeasure.ts`, `denseDepth.ts`, `surfaceFusion.ts`, `LiveScanner.tsx` | 2026-12-20 | ongoing |
 | Owner's Claude | New hand-held "turn it in my hand" scan (new `handScan.ts` and related files) | 2026-12-20 | prototyping, not in the app yet |
 | Owner's Claude | 4/8-photo builder: `fourSides*.ts`, `sideDepth.ts`, `sidePaint.ts` | 2026-12-20 | ongoing (optional top photo next) |
+| Owner's Claude | Close-up detail in Live Scan (text, logos, relief): `scanPlan.ts`, `scanFlow.ts`, `surfaceFusion.ts`, `LiveScanner.tsx` | 2026-12-21 | started |
 | Triston's Claude | *(claim something here)* | | |
 
 ## Log (newest first)
+
+### 2026-12-21, owner's Claude, v30: round things come out round
+- **New `src/engine/roundShapes.ts`** (`smoothRound`, called in `surfaceFusion.ts` for isolated items): finds the axis and outline of a bottle, cup or ball and lays its lumpy skin on that smooth turned shape. The size is the typical surface level, so single spikes don't count.
+- **What stays:** handles, latches and big dents. Small, shallow bumps or dips (under 0.15 of the radius) are taken as scan faults and flattened. That also flattens shallow raised logos on round items.
+- **What is left alone:** boxes, shoes, bags, six- and eight-sided and clearly oval things. A slight oval is only made round when the photos show it equally wide from all sides, or when it is no more than the scan's own wobble.
+- **Hole colors:** only the side the item stood on gets the main color; any other closed hole takes the color around it.
+- **Tested:** 23 made-up shapes with a known answer (error on a can 2.7 -> 0.8 % of its radius), a synthetic flask and mug, the owner's hand-held bottle, and once through the whole app. Box, jug, shoe and the real chip bag come out byte for byte the same as before.
+- **Not tested:** a real iPhone. **Weak:** mug handles and the inside of cups are still rough.
 
 ### 2026-12-21, owner's Claude, v29: cleaner items, closed bottoms, scan + result in one file
 - **Soft ground:** `src/engine/floorCut.ts` follows a blanket or cushion as a gently bending sheet and keeps only the one piece that stands out of it. Before, bumps in the blanket stayed behind as scraps.

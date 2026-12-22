@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { liftOffGround } from './floorCut';
+import { smoothRound } from './roundShapes';
 import type { DepthFrame, ReconstructionSettings } from '../types/studio';
 import { diffuseDepthMap, snapDepthToColorSilhouettes } from './depthEngine';
 import { sampleDepthColormap, srgbToLinear } from './meshBuilder';
@@ -2057,6 +2058,8 @@ export function fuseSurface(
     }
     if (settings.trimBackground !== false && !spot && !room) mesh = cleanMesh(trimBackground(mesh, views, focus, voxel), close);
   }
+  // Bottles, cups and balls: take the scan's bumps out of what is really round
+  if (item === 'isolated') mesh = smoothRound(mesh, voxel, views, (standing ?? upGuess).toArray());
   const nv = mesh.ghost.length;
   const nt = mesh.tri.length / 3;
   if (nt === 0) return empty();
@@ -2363,13 +2366,37 @@ export function fuseSurface(
     }
     let main: number[] = [];
     for (const b of bins.values()) if (b.length > main.length) main = b;
-    if (main.length > 0) {
-      const tone = [0, 1, 2].map((c) => percentile(main.map((i) => base[i * 3 + c]), 0.5));
-      for (let i = 0; i < nv; i++)
-        if (mesh.ghost[i] === CAP) {
-          for (let c = 0; c < 3; c++) base[i * 3 + c] = tone[c];
-          has[i] = 3;
-        }
+    // Each lid on its own: the side the item stood on gets the main color, any other hole matches its surroundings
+    const parent = Int32Array.from({ length: nv }, (_, i) => i);
+    const find = (i: number): number => {
+      while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+      return i;
+    };
+    const capped = (i: number) => mesh!.ghost[i] === CAP;
+    const lids = new Map<number, { down: number; size: number; rim: Set<number> }>();
+    for (let t = 0; t < tri.length; t += 3)
+      for (let e = 0; e < 3; e++) if (capped(tri[t + e]) && capped(tri[t + ((e + 1) % 3)])) parent[find(tri[t + e])] = find(tri[t + ((e + 1) % 3)]);
+    for (let t = 0; t < tri.length; t += 3) {
+      const own = [tri[t], tri[t + 1], tri[t + 2]];
+      const cap = own.find(capped);
+      if (cap === undefined) continue;
+      const r = find(cap);
+      let lid = lids.get(r);
+      if (!lid) lids.set(r, (lid = { down: 0, size: 0, rim: new Set() }));
+      const [a, b, c] = own.map((i) => new THREE.Vector3().fromArray(pos, i * 3));
+      const n = b.sub(a).cross(c.sub(a));
+      lid.down -= n.dot(upright);
+      lid.size += n.length();
+      for (const i of own) if (!capped(i) && has[i] === 1) lid.rim.add(i);
+    }
+    const typical = (from: number[]) => [0, 1, 2].map((c) => percentile(from.map((i) => base[i * 3 + c]), 0.5));
+    const whole = main.length ? typical(main) : null;
+    const tones = new Map([...lids].map(([r, l]) => [r, (l.down > 0.5 * l.size || !l.rim.size) && whole ? whole : l.rim.size ? typical([...l.rim]) : whole]));
+    for (let i = 0; i < nv; i++) {
+      const tone = capped(i) ? tones.get(find(i)) : null;
+      if (!tone) continue;
+      for (let c = 0; c < 3; c++) base[i * 3 + c] = tone[c];
+      has[i] = 3;
     }
   }
   // Anything still uncolored borrows from its neighbours
