@@ -74,8 +74,9 @@ export const handAiIsSlow = (): boolean => HandAi.spared() || !(navigator as { g
 
 /** One of the two AIs of the in-hand scan, in the background. Closing it gives its memory back, which the next step needs */
 class HandAi {
-  private worker: Worker | null = null;
-  private waiting: { done: (v: any) => void; fail: (e: Error) => void } | null = null;
+  protected worker: Worker | null = null;
+  private waiting = new Map<number, { done: (v: any) => void; fail: (e: Error) => void }>();
+  private lastId = 0;
   private opening: Promise<void> | null = null;
   /** Goes up with every opening and closing, so that one that was overtaken knows */
   private turn = 0;
@@ -143,8 +144,7 @@ class HandAi {
           worker.terminate();
           reject(err);
         }
-        this.waiting?.fail(err);
-        this.waiting = null;
+        this.giveUp(err);
       };
       wait();
       worker.onerror = (e) => {
@@ -168,9 +168,14 @@ class HandAi {
           resolve();
         } else if (m.type === 'step') this.onStep?.(m.done, m.all);
         else if (m.type === 'done') {
-          this.calm();
-          this.waiting?.done(m.value);
-          this.waiting = null;
+          const w = this.waiting.get(m.id);
+          this.waiting.delete(m.id);
+          if (!this.waiting.size) this.calm();
+          w?.done(m.value);
+        } else if (m.type === 'failed' && ready && this.waiting.has(m.id)) {
+          this.waiting.get(m.id)!.fail(new Error(m.message));
+          this.waiting.delete(m.id);
+          if (!this.waiting.size) this.calm();
         } else if (m.type === 'failed') fail(m.message);
       };
       worker.postMessage({ type: 'load', which: this.which, device });
@@ -196,9 +201,16 @@ class HandAi {
     if (!this.worker) return Promise.reject(new Error(`the ${this.which} AI is closed`));
     if (this.chip) this.toil();
     return new Promise((done, fail) => {
-      this.waiting = { done, fail };
-      this.worker!.postMessage(request);
+      const id = ++this.lastId;
+      this.waiting.set(id, { done, fail });
+      this.worker!.postMessage({ ...request, id });
     });
+  }
+
+  private giveUp(err: Error): void {
+    const all = [...this.waiting.values()];
+    this.waiting.clear();
+    for (const w of all) w.fail(err);
   }
 
   close(): void {
@@ -210,8 +222,7 @@ class HandAi {
     this.worker = null;
     this.turn++;
     this.opening = null;
-    this.waiting?.fail(new Error('closed'));
-    this.waiting = null;
+    this.giveUp(new Error('closed'));
   }
 }
 
@@ -240,8 +251,36 @@ export class SpotFollower extends HandAi {
     super('spots');
   }
 
-  async follow(blobs: Blob[], sizes: { width: number; height: number }[], outlines: (Outline | null)[], onStep: OnStep): Promise<Spot[]> {
+  /** The same AI again, for doing two things at once on the processor */
+  private helper: SpotFollower | null = null;
+
+  private async addHelper(): Promise<void> {
+    const helper = new SpotFollower();
+    this.helper = helper;
+    try {
+      await helper.open();
+      if (!this.worker || !helper.worker) return;
+      const line = new MessageChannel();
+      helper.worker.postMessage({ type: 'serve', port: line.port1 }, [line.port1]);
+      this.worker.postMessage({ type: 'second', port: line.port2 }, [line.port2]);
+      jot('two tracking AIs side by side');
+    } catch (err) {
+      console.warn('No second tracking AI:', err);
+      helper.close();
+      this.helper = null;
+    }
+  }
+
+  close(): void {
+    super.close();
+    this.helper?.close();
+    this.helper = null;
+  }
+
+  /** `two`: with a second one at its side where that helps, which takes half the time but more memory */
+  async follow(blobs: Blob[], sizes: { width: number; height: number }[], outlines: (Outline | null)[], two: boolean, onStep: OnStep): Promise<Spot[]> {
     await this.open();
+    if (two && this.slow && (navigator.hardwareConcurrency || 2) >= 4) await this.addHelper();
     this.onStep = onStep;
     return this.run({ type: 'spots', blobs, sizes, outlines });
   }

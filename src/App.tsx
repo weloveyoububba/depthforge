@@ -56,7 +56,7 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v42';
+const APP_VERSION = 'v43';
 keepJournal(APP_VERSION);
 
 const INITIAL_SETTINGS: ReconstructionSettings = {

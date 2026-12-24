@@ -14,6 +14,16 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-24, owner's Claude, v43: the first in-hand scan built on the owner's iPhone, and what it showed
+- **It works:** v42 built his 32 second scan of a shiny vape on the iPhone, in 19 minutes: outlines 352 s, tracking 499 s, turning 59 s, close-ups 145 s, measuring 59 s. The shape was right, but the mouthpiece was cut off and the sides had gashes.
+- **Gashes:** `flatFaces.ts` laid gently curved sides flat, which left ridges where the flat part stopped. Now only really flat faces (`FLAT`), unless the whole is a box. The motor is unchanged.
+- **Outlines judge the joins** (new `outlineJudge.ts`, used in `handSolve.ts`): a part of the recording that is joined the wrong way has outlines that don't belong to the same shape. Right joins stay below 3% outside, wrong ones had 12 to 100%. A join that many followed spots carry is not judged.
+- **Looking again at another moment** (`across`) also runs on the processor now, in runs of 16 pictures and 12 times at most.
+- **Two tracking AIs side by side** on phones with 4 cores or more (`addHelper` in `outlineClient.ts`). Step 2 took 305 instead of 460 s in Chromium; the page then peaks at 1.26 GB in that step. If it takes the page down, the next try uses one, then none.
+- **The fifth part of the tracking AI is `blend.onnx`** and takes any number of pictures. It replaces `mix.onnx`; a new name, as phones keep files for good.
+- **Tested:** the vape scan replayed in node (mouthpiece whole, no gashes), the motor replayed (same as v42), a whole scan in Chromium posing as an iPhone, crashed on purpose and built to the end. **Not tested:** a real iPhone.
+- **Still weak:** when a plain, shiny side goes past quickly, the turning can come out too small and the whole shape bends. In two replays with blurrier pictures picked on purpose that happened, and the judge can't mend it.
+
 ### 2026-12-23, owner's Claude, v42: the tracking AI in an eighth of the memory
 - **Why:** step 2 of the in-hand scan took a gigabyte on the processor, more than many phones can spare.
 - **What:** on the processor the tracking AI now runs in five parts (`models/spots-parts`, `spotAiInParts` in `outlineWorker.ts`). They look at 4 pictures at a time, and what they find is kept at half precision outside. Its own memory: 135 instead of 995 MB; the page during step 2 about 800 instead of 1300 to 1580 MB. Same speed, places within 0.0003 pixels. This replaces the two halves of v41. `tools/cut-spots-model.py` makes the parts from the whole file.

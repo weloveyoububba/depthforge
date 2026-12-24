@@ -1,3 +1,4 @@
+import { strays } from './outlineJudge';
 import { checkPair, groupMarks, mapGroups, mapPairs, pairPlan, type HandPair, type HandTrack, type Known, type Places } from './handTrack';
 import { matchPictureMarks, type PictureMarks } from './pictureMarks';
 import { SMALL_SIDE, type Small } from './itemOutline';
@@ -614,12 +615,32 @@ function tilt(Ra: ArrayLike<number>, a: number, Rb: ArrayLike<number>, b: number
   return Math.atan2(m(1, 0) - m(0, 1), m(0, 0) + m(1, 1));
 }
 
+/** With more than this of its outlines outside the shape that the others leave, a stretch was joined the wrong way. Right ones stay below 0.03 */
+const STRAY = 0.07;
+/** How much of stretch B's outlines lies outside the shape that the outlines of A leave, when it is joined like this. 0 when that can't be told */
+function misfit(input: TurnInput, A: HandTrack, B: HandTrack, f: Fit | null): number {
+  const m = f ? moved(B, f) : B;
+  const R = A.R.slice();
+  const t = A.t.slice();
+  const placed = A.placed.slice();
+  B.placed.forEach((v, i) => {
+    if (!v || placed[i]) return;
+    placed[i] = true;
+    R.set(m.R.subarray(i * 9, i * 9 + 9), i * 9);
+    t.set(m.t.subarray(i * 3, i * 3 + 3), i * 3);
+  });
+  const off = strays(input.detailed, { ...A, R, t, placed }, input.width, input.height, (at) => A.placed[at], (at) => placed[at] && !A.placed[at]);
+  return mid([...off].filter((v) => !Number.isNaN(v)));
+}
+
 interface Joined {
   f: Fit;
   /** What the AI carried across for it, to be used in solving as well */
   spots: Spot[];
   /** Beyond doubt; otherwise better stretches go first, as every one that is in place makes the others clearer */
   sure: boolean;
+  /** So many spots were followed from the one into the other that the outlines have no say */
+  certain?: boolean;
   worth: number;
 }
 
@@ -657,7 +678,7 @@ export async function join(input: TurnInput, every: Spot[], A: HandTrack, B: Han
     const ideas = ideasFor(input, A, B, [...spots, ...shared(near(all[0]), near(all[1]))]);
     note(`around the moment, ${spots.length} spots carried across`, ideas);
     const [best, next] = ideas;
-    if (best && best.n >= 40 && best.cells >= 12 && best.worth > 0.5 * best.cells && (!next || next.worth < 0.5 * best.worth)) return { f: best.f, spots: [], sure: true, worth: best.worth };
+    if (best && best.n >= 40 && best.cells >= 12 && best.worth > 0.5 * best.cells && (!next || next.worth < 0.5 * best.worth)) return { f: best.f, spots: [], sure: true, certain: true, worth: best.worth };
     found.push(...ideas.filter((k) => k.cells >= 9 && k.worth > 0.3 * k.cells));
   }
   const thin = (s: Sight[], most: number) => s.filter((_, i) => i % Math.max(1, Math.ceil(s.length / most)) === 0);
@@ -668,6 +689,12 @@ export async function join(input: TurnInput, every: Spot[], A: HandTrack, B: Han
   found.push(...wide.filter((k) => k.cells >= (edges.length ? 14 : 20) && k.pairs >= 3 && k.worth > (edges.length ? 0.1 : 0.08) * k.cells));
   found.sort((p, q) => q.worth - p.worth);
   let ways = found.filter((k, i) => found.slice(0, i).every((w) => apart(w.f, k.f) > 0.35));
+  // The outlines of both must belong to one shape
+  ways = ways.slice(0, 8).filter((w) => {
+    const off = misfit(input, A, B, w.f);
+    if (off >= STRAY) tell(`  join ${name}: a way with ${w.n} spots on ${w.cells} cells is out, ${(off * 100).toFixed(0)}% of its outlines lie outside`);
+    return off < STRAY;
+  });
 
   // --- if a way is right, there are two moments of A and B that show the same side, and the AI finds its spots again
   if (across) {
@@ -1070,7 +1097,7 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
     return mapGroups(loose, [...exact, ...laid.followed.map(own).filter((g) => g.length >= 6)], [], input.f, cx, cy, async () => true, known, exact.length, rough);
   };
   /** Two stretches as one, solved together. Null when that doesn't work out */
-  const merge = async (A: HandTrack, B: HandTrack, { f: fit, spots }: Joined): Promise<HandTrack | null> => {
+  const merge = async (A: HandTrack, B: HandTrack, { f: fit, spots, certain }: Joined): Promise<HandTrack | null> => {
     const m = moved(B, fit);
     const R = A.R.slice();
     const t = A.t.slice();
@@ -1092,7 +1119,14 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
     // The join is only rough, so details are first looked for in a wide area
     const others = stretches.filter((o) => o !== A && o !== B);
     for (const share of [0.2, 0.08]) next = next && (await together(next, share, true, others));
-    return next && placedIn(next) > Math.max(placedIn(A), placedIn(B)) ? next : null;
+    if (!next || placedIn(next) <= Math.max(placedIn(A), placedIn(B))) return null;
+    if (certain) return next;
+    // Solved together a wrong join can bend out of shape, which shows in the outlines as well
+    const part = (T: HandTrack) => ({ ...next!, placed: next!.placed.map((v, i) => v && T.placed[i]) });
+    const off = misfit(input, part(A), part(B), null);
+    if (off < STRAY) return next;
+    tell(`  undone: ${(off * 100).toFixed(0)}% of the outlines lie outside`);
+    return null;
   };
   const drop = (s: HandTrack) => stretches.splice(stretches.indexOf(s), 1);
   // Two that share many spots are really one that was cut by a weak moment. Together they show more sides to the others
@@ -1176,6 +1210,8 @@ export async function solveTurning(input: TurnInput, say: Say, ask?: Across): Pr
     const found: Spot[] = [];
     for (const [i, m] of asks.entries()) {
       if (!(await say('Looking again at sides you showed twice', 0.68 + (0.14 * i) / asks.length))) return null;
+      // Where there are two AIs the next one can be looked at meanwhile
+      if (asks[i + 1]) across(asks[i + 1]).catch(() => null);
       const got = await across(m);
       if (!got) continue;
       tell(`  again ${m.a} and ${m.b}, tilted ${((m.turn * 180) / Math.PI).toFixed(0)}: ${got.spots.length} of ${got.of} spots`);

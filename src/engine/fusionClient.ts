@@ -42,7 +42,7 @@ function runInWorker<T>(request: Record<string, unknown>, onStage?: Stage, signa
         started = true;
       } else if (m.type === 'stage') onStage?.(m.text, m.done, m.total);
       else if (m.type === 'ask')
-        void (answer ? answer(m.question) : Promise.reject(new Error('no one to ask'))).catch(() => null).then((value) => worker.postMessage({ type: 'answer', value }));
+        void (answer ? answer(m.question) : Promise.reject(new Error('no one to ask'))).catch(() => null).then((value) => worker.postMessage({ type: 'answer', id: m.id, value }));
       else if (m.type === 'done') finish(() => resolve(m.value));
       else if (m.type === 'failed') fail(m.message);
     };

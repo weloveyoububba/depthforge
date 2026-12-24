@@ -50,7 +50,7 @@ interface HandScannerProps {
 type Phase = 'aim' | 'check' | 'film' | 'pause' | 'full' | 'build' | 'lost';
 
 /** Tells one choice of pictures from another. The number in front goes up when a step finds something else in the same ones */
-const tagOf = (list: HandPicture[]): string => `1 ${list.length} ${list.reduce((s, p) => s + p.time, 0).toFixed(3)}`;
+const tagOf = (list: HandPicture[]): string => `2 ${list.length} ${list.reduce((s, p) => s + p.time, 0).toFixed(3)}`;
 
 const asFile = (b: Blob): File => new File([b], 'hand-recording.dfscan', { type: b.type });
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -450,20 +450,23 @@ export const HandScanner: React.FC<HandScannerProps> = ({
               jot('step 2 was done already');
               return { spots: before };
             }
-            // The gentlest way took the page down too: the details in the pictures have to do
-            if (again?.step === 2 && (await keptPart('spots tried', tagOf(list)))) {
+            // If this step took the page down before, it is done in a gentler way: first with one AI instead of two, then with none,
+            // when the details in the pictures have to do
+            const tried = (await keptPart<number>('spots tried', tagOf(list))) ?? 0;
+            if (again?.step === 2 && tried > 1) {
               jot('step 2 left out, it was too much for this phone');
               return { spots: [] };
             }
-            if (handAiIsSlow()) await keepPart('spots tried', tagOf(list), true);
+            if (handAiIsSlow()) await keepPart('spots tried', tagOf(list), tried + 1);
             const follower = new SpotFollower();
             followerRef.current = follower;
             try {
-              const spots = await follower.follow(list.map((p) => p.blob), list.map((p) => ({ width: p.width, height: p.height })), outlines, onStep);
+              const spots = await follower.follow(list.map((p) => p.blob), list.map((p) => ({ width: p.width, height: p.height })), outlines, !tried, onStep);
               if (follower.slow) slowly.push('spots');
               if (!stopped()) await keepPart('spots', tagOf(list), spots);
-              // Every look takes as long as a run, which is only bearable on a graphics chip
-              return { spots, across: follower.slow ? undefined : (moments) => follower.across(moments), done: () => follower.close() };
+              // Without a graphics chip every look takes some ten seconds, so there can't be too many
+              let looks = follower.slow ? 12 : Infinity;
+              return { spots, across: async (moments) => (looks-- > 0 ? follower.across(moments) : null), done: () => follower.close() };
             } catch (err) {
               // The details in the pictures may still be enough
               console.warn('Following spots failed:', err);

@@ -25,6 +25,8 @@ interface Face {
   toD: number;
   area: number;
   on: Int32Array;
+  /** How far its direction turns from the middle to the rim: hardly at all if it is really flat */
+  turns: number;
 }
 
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>, o = 0): number => a[0] * b[o] + a[1] * b[o + 1] + a[2] * b[o + 2];
@@ -87,6 +89,11 @@ function facing(pos: Float32Array, tri: Uint32Array, rounds: number): { nor: Flo
   }
   return { nor, size };
 }
+
+/** A face of a box may turn this much, as the scan's own waves add to it */
+const SLIGHT = 0.33;
+/** But where nothing else says that a side is flat, this much is a gentle curve. Made flat, it would get ridges along its rim */
+const FLAT = 0.235;
 
 function findFaces(pos: Float32Array, nor: Float32Array, size: Float32Array, tri: Uint32Array, grain: number): Face[] {
   const n = size.length;
@@ -157,8 +164,9 @@ function findFaces(pos: Float32Array, nor: Float32Array, size: Float32Array, tri
     for (const i of on) free[i] = 0;
     const area = patch.reduce((s, i) => s + size[i], 0);
     if (area < total * 0.025) continue;
-    if (bent(patch, pos, nor, size, N, mu)) continue;
-    out.push({ n: N, d, toN: N, toD: d, area: area / total, on: Int32Array.from(patch) });
+    const turns = bend(patch, pos, nor, size, N, mu);
+    if (turns > SLIGHT) continue;
+    out.push({ n: N, d, toN: N, toD: d, area: area / total, on: Int32Array.from(patch), turns });
   }
   return out;
 }
@@ -187,7 +195,7 @@ function largestPatch(on: number[], tri: Uint32Array, n: number, size: Float32Ar
 }
 
 /** A round side looks flat too where it is cut short. But its direction changes steadily from one end to the other */
-function bent(on: number[], pos: Float32Array, nor: Float32Array, size: Float32Array, N: V3, mu: V3): boolean {
+function bend(on: number[], pos: Float32Array, nor: Float32Array, size: Float32Array, N: V3, mu: V3): number {
   const u = unit(cross(N, Math.abs(N[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0]));
   const v = cross(N, u);
   // Directions as a straight-line function of the place: the slope tells how much it is bent
@@ -221,7 +229,7 @@ function bent(on: number[], pos: Float32Array, nor: Float32Array, size: Float32A
     G[3] += w * b * y;
   }
   const det = S[0] * S[2] - S[1] * S[1];
-  if (!(det > 1e-20)) return true;
+  if (!(det > 1e-20)) return Infinity;
   // Slope of the direction, as a symmetric table; its largest value times the half width is the turn at the rim
   const xx = (G[0] * S[2] - G[1] * S[1]) / det;
   const xy = (G[1] * S[0] - G[0] * S[1]) / det;
@@ -235,7 +243,7 @@ function bent(on: number[], pos: Float32Array, nor: Float32Array, size: Float32A
   // Bulging out like a can counts in full, a dent less: those are mostly the scan's own
   const worst = Math.max(...[[mid + off, Math.cos(th), Math.sin(th)], [mid - off, -Math.sin(th), Math.cos(th)]].map(([k, x, y]) => turn(k, x, y) * (k > 0 ? 1 : 0.6)));
   tell(`face ${N.map((v) => v.toFixed(2))} turns by ${worst.toFixed(2)} (${(mid + off).toFixed(2)} ${(mid - off).toFixed(2)})`);
-  return worst > 0.33;
+  return worst;
 }
 
 /** Faces that are nearly at right angles to each other, as on a box, are put exactly so */
@@ -285,9 +293,10 @@ export function layFlat<T extends Skin>(skin: T, grain: number, empty?: (x: numb
   const { pos, tri } = skin;
   const n = pos.length / 3;
   const { nor, size } = facing(pos, tri, 7);
-  const faces = findFaces(pos, nor, size, tri, grain);
-  if (!faces.length) return { skin, sides: [], box: false };
+  let faces = findFaces(pos, nor, size, tri, grain);
   const box = square(faces);
+  if (!box) faces = faces.filter((f) => f.turns <= FLAT);
+  if (!faces.length) return { skin, sides: [], box };
   for (const f of faces) {
     // As far out as most of the face lies
     const h: [number, number][] = [];

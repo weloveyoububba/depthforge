@@ -3,7 +3,7 @@ Run from the repo folder: python3 tools/cut-spots-model.py. Needs the onnx packa
 import onnx,numpy as np
 from onnx import helper,numpy_helper,TensorProto as T,shape_inference
 from onnx.utils import Extractor
-P=56; F=4   # spots and pictures at once in "start" and "match"; "mix" stays at 28 spots x 32 pictures
+P=56; F=4   # spots and pictures at once in "start" and "match"; "blend" stays at 28 spots x 32 pictures
 import os,tempfile
 SOURCE='public/models/spots/onnx/model.onnx'; OUT='public/models/spots-parts/onnx/'; os.makedirs(OUT,exist_ok=True)
 whole=shape_inference.infer_shapes(onnx.load(SOURCE))
@@ -53,4 +53,22 @@ O=lambda s:'/%s_output_0'%s
 cut(fol,[(O('Gather_4'),'low'),(O('Gather_14'),'mid'),(O('Gather_24'),'high'),(O('Slice'),'spots')],[(O('Add_7'),'near_low'),(O('Add_15'),'near_mid'),(O('Add_23'),'near_high')],OUT+'query.onnx',half_in=L,dims=at(1)|{'spots':[P,2],'near_low':[P,49,256],'near_mid':[P,49,128],'near_high':[P,49,64]})
 cut(fol,[('low','low'),('mid','mid'),(O('Add_7'),'near_low'),(O('Add_15'),'near_mid')],[(O('Concat_17'),'places'),(O('Reshape_11'),'seen')],OUT+'start.onnx',half_in=['low','mid'],dims={k:at(F)[k] for k in('low','mid')}|{'near_low':[P,49,256],'near_mid':[P,49,128],'places':[F,P,2],'seen':[F,P,2]})
 cut(fol,[('low','low'),('mid','mid'),('high','high'),(O('Add_7'),'near_low'),(O('Add_15'),'near_mid'),(O('Add_23'),'near_high'),(O('Add_27'),'places')],[(O('Reshape_15'),'a'),(O('Reshape_19'),'b'),(O('Reshape_23'),'c')],OUT+'match.onnx',half_in=L,dims=at(F)|{'near_low':[P,49,256],'near_mid':[P,49,128],'near_high':[P,49,64],'places':[P,F,2],'a':[P,F,256],'b':[P,F,256],'c':[P,F,256]})
-cut(fol,[(O('Add_27'),'places'),(O('Slice_4'),'hidden'),(O('Slice_5'),'unsure'),(O('Reshape_15'),'a'),(O('Reshape_19'),'b'),(O('Reshape_23'),'c')],[('/mix/output_proj/Add_output_0','change')],OUT+'mix.onnx',patch=False)
+cut(fol,[(O('Add_27'),'places'),(O('Slice_4'),'hidden'),(O('Slice_5'),'unsure'),(O('Reshape_15'),'a'),(O('Reshape_19'),'b'),(O('Reshape_23'),'c')],[('/mix/output_proj/Add_output_0','change')],OUT+'blend.onnx',patch=False)
+
+# "blend" takes any number of pictures at once, so that two moments can be compared in a shorter run
+m=onnx.load(OUT+'blend.onnx'); g=m.graph; A={i.name:numpy_helper.to_array(i) for i in g.initializer}
+for i in g.initializer:
+    a=A[i.name]
+    if a.dtype==np.int64 and a.ndim==1:
+        l=a.tolist()
+        if l[:2]==[28,32]: l[1]=-1
+        elif l[:1]==[896]: l[0]=-1
+        if l!=a.tolist(): i.CopyFrom(numpy_helper.from_array(np.array(l,np.int64),i.name))
+# How much each picture listens to each other one only depends on how far apart they are, so a shorter run takes a corner of it
+bias=[n for n,v in A.items() if v.shape==(4,32,32)]; assert len(bias)==3
+g.initializer.extend([numpy_helper.from_array(np.array(v,np.int64),n) for n,v in (('_zero',[0,0]),('_ax',[1,2]))])
+pre=[helper.make_node('Shape',['places'],['_t'],start=1,end=2),helper.make_node('Concat',['_t','_t'],['_tt'],axis=0)]+[helper.make_node('Slice',[b,'_zero','_tt','_ax'],[b+'_cut']) for b in bias]
+for n in g.node: n.input[:]=[x+'_cut' if x in bias else x for x in n.input]
+for k,n in enumerate(pre): g.node.insert(k,n)
+for v in list(g.input)+list(g.output): v.type.tensor_type.shape.dim[1].dim_param='T'
+onnx.save(m,OUT+'blend.onnx')

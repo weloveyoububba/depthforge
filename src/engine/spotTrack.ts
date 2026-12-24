@@ -31,9 +31,9 @@ export interface SpotAnswer {
   unsure: Float32Array;
 }
 
-/** pictures: SPOT_SPAN of them, red, green and blue one after the other, -1 to 1. spots: picture, y and x of each */
+/** pictures: SPOT_SPAN of them, or fewer when short runs are possible, red, green and blue one after the other, -1 to 1. spots: picture, y and x of each */
 /** `names` tells the pictures apart, so that work on one that was there in the last run need not be done again */
-export type SpotAi = (pictures: Float32Array, spots: Float32Array, names?: number[]) => Promise<SpotAnswer>;
+export type SpotAi = (pictures: Float32Array, spots: Float32Array, names?: string[]) => Promise<SpotAnswer>;
 
 /** One spot of the item, wherever it was seen */
 export interface Spot {
@@ -153,6 +153,10 @@ export function choose(rgba: Uint8ClampedArray, on: (x: number, y: number) => bo
 
 export interface SpotTools {
   ai: SpotAi;
+  /** Another one that can work at the same time */
+  second?: SpotAi;
+  /** Pictures from two moments are compared in runs of half the length. For an AI that takes those, where time is short */
+  brief?: boolean;
   onStep: (done: number, all: number) => void;
   stopped: () => boolean;
   slow?: boolean;
@@ -210,11 +214,22 @@ export function watchSpots(
   if (n < SPOT_SPAN || !outlines.some(Boolean)) return { follow: async () => [], across: async () => null };
   const look = views(outlines, sizes);
   const size = 3 * SPOT_SIGHT * SPOT_SIGHT;
-  const seen = new Map<number, Float32Array>();
   const chosen = new Map<number, Chosen[]>();
   const crisp = new Map<number, number>();
   const used = new Set<number>();
-  const feed = new Float32Array(size * SPOT_SPAN);
+  // Each AI is handed out to one at a time
+  const idle = tools.second ? [tools.ai, tools.second] : [tools.ai];
+  const queue: ((ai: SpotAi) => void)[] = [];
+  const withAi = async <T>(use: (ai: SpotAi) => Promise<T>): Promise<T> => {
+    const ai = idle.shift() ?? (await new Promise<SpotAi>((got) => queue.push(got)));
+    try {
+      return await use(ai);
+    } finally {
+      const next = queue.shift();
+      if (next) next(ai);
+      else idle.push(ai);
+    }
+  };
   const numbers = (px: Uint8ClampedArray): Float32Array => {
     const own = new Float32Array(size);
     for (let c = 0; c < 3; c++) for (let q = 0, k = c, o = (c * size) / 3; q < size / 3; q++, k += 4, o++) own[o] = px[k] / 127.5 - 1;
@@ -228,16 +243,17 @@ export function watchSpots(
     chosen.set(i, choose(px, on, SPOTS));
     crisp.set(i, crispness(px, on));
   };
-  /** Where the spots chosen in one of the 32 pictures are in all of them */
-  const ask = async (list: { x: number; y: number }[], at: number, names?: number[]): Promise<{ x: number; y: number; ok: boolean }[][]> => {
+  /** Where the spots chosen in one of these pictures are in all of them */
+  const ask = async (ai: SpotAi, feed: Float32Array, list: { x: number; y: number }[], at: number, names: string[]): Promise<{ x: number; y: number; ok: boolean }[][]> => {
     const spots = new Float32Array(SPOTS * 3);
     list.forEach((s, k) => spots.set([at, s.y + 0.5, s.x + 0.5], k * 3));
     // Always the same number, as the model file is made for that
     for (let k = list.length; k < SPOTS; k++) spots.copyWithin(k * 3, 0, 3);
-    const a = await tools.ai(feed, spots, names);
+    const a = await ai(feed, spots, names);
+    const span = names.length;
     return list.map((_, k) =>
-      Array.from({ length: SPOT_SPAN }, (_, t) => {
-        const q = k * SPOT_SPAN + t;
+      Array.from({ length: span }, (_, t) => {
+        const q = k * span + t;
         return { x: a.places[q * 2], y: a.places[q * 2 + 1], ok: 1 / (1 + Math.exp(a.hidden[q])) / (1 + Math.exp(a.unsure[q])) > 0.5 };
       })
     );
@@ -255,13 +271,14 @@ export function watchSpots(
     return [(v.x + v.side / 2 + u * c - w * s) * k - 0.5, (v.y + v.side / 2 + u * s + w * c) * k - 0.5];
   };
 
-  const across = async ({ a, b, turn }: Moments): Promise<Crossed | null> => {
-    const half = SPOT_SPAN / 2;
+  const across = ({ a, b, turn }: Moments): Promise<Crossed | null> => withAi(async (ai) => {
+    const half = SPOT_SPAN / (tools.brief ? 4 : 2);
     // Up to a and on from b, or the other way round where the recording begins or ends
     const before = Array.from({ length: half }, (_, k) => (a >= half - 1 ? a - half + 1 + k : a + half - 1 - k));
     const after = Array.from({ length: half }, (_, k) => (b + half <= n ? b + k : b - k));
     const ids = [...before, ...after];
     if (ids.some((i) => i < 0 || i >= n)) return null;
+    const feed = new Float32Array(size * half * 2);
     for (const [t, i] of ids.entries()) {
       const px = (await load(i)).square(t < half ? look[i] : { ...look[i], turn }, SPOT_SIGHT);
       if (t < half) prepare(i, px);
@@ -269,7 +286,7 @@ export function watchSpots(
     }
     const list = chosen.get(a);
     if (!list?.length) return null;
-    const got = await ask(list, half - 1);
+    const got = await ask(ai, feed, list, half - 1, ids.map((i, t) => (t < half || !turn ? `${i}` : `${i} turned ${turn}`)));
     const out: Spot[] = [];
     got.forEach((way, k) => {
       const spot: Spot = { at: [], xy: [], off: scale(a) * list[k].off };
@@ -283,7 +300,7 @@ export function watchSpots(
       out.push(spot);
     });
     return { spots: out, of: list.length };
-  };
+  });
 
   const follow = async (): Promise<Spot[]> => {
     /** The crispest picture near this one that has an outline, to choose spots in */
@@ -305,8 +322,10 @@ export function watchSpots(
     };
     /** From each choice of spots: where they went, one list for every run that began from them */
     const parts = new Map<number, { x: Float32Array; y: Float32Array; ok: Uint8Array; from: number }[]>();
+    /** What an AI is given, and the pictures in it that serve the next run as well */
+    const desk = () => ({ feed: new Float32Array(size * SPOT_SPAN), seen: new Map<number, Float32Array>() });
     /** Follows the spots of one picture through the run that begins at `start` */
-    const run = async (start: number, pick: () => number): Promise<void> => {
+    const run = async (ai: SpotAi, { feed, seen }: ReturnType<typeof desk>, start: number, pick: () => number): Promise<void> => {
       for (const i of seen.keys()) if (i < start || i >= start + SPOT_SPAN) seen.delete(i);
       for (let i = start; i < start + SPOT_SPAN; i++) {
         let own = seen.get(i);
@@ -322,7 +341,7 @@ export function watchSpots(
       const list = from < 0 ? [] : chosen.get(from)!;
       if (!list.length) return;
       used.add(from);
-      (await ask(list, from - start, Array.from({ length: SPOT_SPAN }, (_, t) => start + t))).forEach((way, k) => {
+      (await ask(ai, feed, list, from - start, Array.from({ length: SPOT_SPAN }, (_, t) => `${start + t}`))).forEach((way, k) => {
         const part = { x: Float32Array.from(way, (p) => p.x), y: Float32Array.from(way, (p) => p.y), ok: Uint8Array.from(way, (p) => (p.ok ? 1 : 0)), from: start };
         const id = from * 1000 + k;
         parts.set(id, [...(parts.get(id) ?? []), part]);
@@ -332,11 +351,20 @@ export function watchSpots(
     for (let s = 0; s + SPOT_SPAN < n; s += tools.slow ? SLOW_STEP : STEP) starts.push(s);
     starts.push(n - SPOT_SPAN);
     const extra = tools.slow ? 4 : MOST_EXTRA;
-    for (const [r, start] of starts.entries()) {
-      if (tools.stopped()) return [];
-      tools.onStep(r, starts.length + extra);
-      await run(start, () => outlined(start + SPOT_SPAN / 2, start, start + SPOT_SPAN));
-    }
+    // With two of them each takes one half of the recording, as runs right after each other share many pictures
+    const both = tools.second ? [tools.second, tools.ai] : [tools.ai];
+    const desks = both.map(desk);
+    let count = 0;
+    tools.onStep(0, starts.length + extra);
+    await Promise.all(
+      both.map(async (ai, w) => {
+        for (const start of starts.slice(Math.round((starts.length * w) / both.length), Math.round((starts.length * (w + 1)) / both.length))) {
+          if (tools.stopped()) return;
+          await run(ai, desks[w], start, () => outlined(start + SPOT_SPAN / 2, start, start + SPOT_SPAN));
+          tools.onStep(++count, starts.length + extra);
+        }
+      })
+    );
     // --- where the item was flipped quickly only a few spots carry across. There, more are chosen right before and right after
     const done = new Set<number>();
     for (let r = 0; r < extra; ) {
@@ -362,16 +390,18 @@ export function watchSpots(
       if (weak < 0) break;
       done.add(weak);
       const start = Math.max(0, Math.min(n - SPOT_SPAN, weak - SPOT_SPAN / 2 + 1));
-      for (const side of [[weak - 4, weak], [weak + 1, weak + 5]]) {
-        if (tools.stopped()) return [];
-        tools.onStep(starts.length + r, starts.length + extra);
-        r++;
-        await run(start, () => {
+      if (tools.stopped()) return [];
+      tools.onStep(starts.length + r, starts.length + extra);
+      r += 2;
+      const side = (ai: SpotAi, d: ReturnType<typeof desk>, side: number[]) =>
+        run(ai, d, start, () => {
           let best = -1;
           for (let j = Math.max(start, side[0]); j <= Math.min(start + SPOT_SPAN - 1, side[1]); j++) if (crisp.has(j) && !used.has(j) && (best < 0 || crisp.get(j)! > crisp.get(best)!)) best = j;
           return best;
         });
-      }
+      const before = side(both[0], desks[0], [weak - 4, weak]);
+      if (both.length < 2) await before;
+      await Promise.all([before, side(both[both.length - 1], desks[desks.length - 1], [weak + 1, weak + 5])]);
     }
     // --- runs that began from the same spot belong together; where they disagree neither counts
     const out: Spot[] = [];

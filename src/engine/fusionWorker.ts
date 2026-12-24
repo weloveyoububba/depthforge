@@ -21,18 +21,19 @@ const slim = (frames: DepthFrame[]) =>
   frames.map((f) => ({ tag: (f as Tagged).tag, capturePose: f.capturePose, solvedPoints: f.solvedPoints }));
 
 /** Waiting for the page to answer a question: it holds the tracking AI */
-let asked: ((value: any) => void) | null = null;
+const asked = new Map<number, (value: any) => void>();
+let asks = 0;
 const ask = <T,>(question: unknown): Promise<T | null> =>
   new Promise((done) => {
-    asked = done;
-    scope.postMessage({ type: 'ask', question });
+    asked.set(++asks, done);
+    scope.postMessage({ type: 'ask', id: asks, question });
   });
 
 scope.onmessage = async (event: MessageEvent<any>) => {
   const m = event.data;
   if (m.type === 'answer') {
-    asked?.(m.value);
-    asked = null;
+    asked.get(m.id)?.(m.value);
+    asked.delete(m.id);
     return;
   }
   const stage = (text: string) => scope.postMessage({ type: 'stage', text });
