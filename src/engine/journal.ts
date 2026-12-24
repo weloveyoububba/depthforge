@@ -29,3 +29,29 @@ export function keepJournal(version: string): void {
   addEventListener('pagehide', () => jot('page left'));
   document.addEventListener('visibilitychange', () => jot(document.visibilityState === 'visible' ? 'in front again' : 'put away'));
 }
+
+/** The log as text to hand on, with what the browser offers on top */
+export async function logText(version: string): Promise<string> {
+  const lines = [`DepthForge ${version}`, navigator.userAgent];
+  try {
+    const gpu = (navigator as any).gpu;
+    // Asking can hang on a phone whose graphics chip is in trouble
+    const adapter = await Promise.race([gpu?.requestAdapter?.(), new Promise((r) => setTimeout(() => r('no answer'), 2000))]);
+    if (!gpu) lines.push('graphics: not offered');
+    else if (!adapter || adapter === 'no answer') lines.push(`graphics: ${adapter ?? 'no adapter'}`);
+    else {
+      const l = adapter.limits;
+      lines.push(`graphics: buffer ${Math.round(l.maxBufferSize / 1e6)} MB, binding ${Math.round(l.maxStorageBufferBindingSize / 1e6)} MB, ${adapter.features.has('shader-f16') ? 'f16' : 'no f16'}`);
+    }
+  } catch (err) {
+    lines.push(`graphics: ${String(err)}`);
+  }
+  for (const key of ['depthforge-gpu-v1', 'depthforge-hand-ai-v37']) {
+    try {
+      lines.push(`${key}: ${localStorage.getItem(key) ?? 'none'}`);
+    } catch {
+      // Storage unavailable
+    }
+  }
+  return [...lines, ...journal()].join('\n');
+}

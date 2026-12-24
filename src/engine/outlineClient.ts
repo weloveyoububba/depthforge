@@ -52,6 +52,12 @@ const working = new Set<Which>();
 /** Whether one of them took the page down before, so the slower way is used now */
 export const handAiCrashed = (): boolean => Object.values(read()).includes('no');
 
+/** Forgets that, for another try on the graphics chip */
+export const forgetHandAiCrash = (): void => {
+  for (const which of ['outline', 'spots'] as const) note(which, null);
+  jot('trying the graphics chip again');
+};
+
 /** When an AI was last closed. Its memory is given back a moment later, and only then is there room for the next */
 let closedAt = -Infinity;
 export const aiClosed = (): void => void (closedAt = performance.now());
@@ -67,6 +73,8 @@ class HandAi {
   protected onStep: OnStep | null = null;
   /** Running without the graphics chip */
   slow = false;
+  /** What the graphics chip said when it couldn't be used, empty after a crash */
+  problem = '';
 
   constructor(private readonly which: Which) {}
 
@@ -79,13 +87,15 @@ class HandAi {
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       // Closed again meanwhile
       if (this.turn !== turn) throw new Error('closed');
+      this.problem = '';
       if (read()[this.which] === 'no') return this.start('wasm', onProgress);
       try {
         await this.start('webgpu', onProgress);
       } catch (err) {
         if (this.turn !== turn) throw err;
         console.warn(`The ${this.which} AI is not on the graphics chip:`, err);
-        jot(`${this.which} AI not on the graphics chip: ${String(err)}`);
+        this.problem = err instanceof Error ? err.message : String(err);
+        jot(`${this.which} AI not on the graphics chip: ${this.problem}`);
         await this.start('wasm', onProgress);
       }
     })();

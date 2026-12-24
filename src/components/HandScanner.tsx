@@ -13,7 +13,7 @@ import { buildHandScan, type HandPicture } from '../engine/handScan';
 import { HandCoach, TOO_DARK } from '../engine/handWatch';
 import { isOn, type Outline, type Tap } from '../engine/itemOutline';
 import { jot } from '../engine/journal';
-import { aiClosed, Outliner, SpotFollower } from '../engine/outlineClient';
+import { aiClosed, Outliner, SpotFollower, forgetHandAiCrash } from '../engine/outlineClient';
 import type { Pixels } from '../engine/scanFlow';
 import type { ScanOutcome } from '../engine/scanSolver';
 import type { PhoneSensorTracker } from '../engine/sensorTracker';
@@ -132,7 +132,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
   /** How far the outline AI is with opening; null once it is ready */
   const [opening, setOpening] = useState<string | null>('Getting the outline AI ready');
   /** The graphics chip can't be used here, so everything takes many times as long */
-  const [slow, setSlow] = useState(false);
+  const [slow, setSlow] = useState<{ problem: string } | null>(null);
   /** The tapped picture, with what will be scanned marked on it */
   const [still, setStill] = useState<{ url: string; box: DOMRect; marked: string | null; busy: boolean } | null>(null);
   /** Moment the recording began, as the clock of performance.now() */
@@ -215,7 +215,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
     if (session !== sessionRef.current) return;
     outlinerRef.current.open((share) => setOpening(share < 0.995 ? `Getting the outline AI ready, ${Math.round(share * 100)}%` : 'Starting the outline AI')).then(
       () => {
-        setSlow(outlinerRef.current.slow);
+        setSlow(outlinerRef.current.slow ? { problem: outlinerRef.current.problem } : null);
         setOpening(null);
       },
       (err) => {
@@ -225,6 +225,13 @@ export const HandScanner: React.FC<HandScannerProps> = ({
       }
     );
   }, []);
+
+  /** Another go at the quick way, for when it only failed by chance */
+  const tryFast = () => {
+    forgetHandAiCrash();
+    outlinerRef.current.close();
+    void openOutliner();
+  };
 
   // --- a recording left over from before is asked about first, as building it needs all the memory there is
   useEffect(() => {
@@ -619,7 +626,17 @@ export const HandScanner: React.FC<HandScannerProps> = ({
         </div>
         {slow && phase === 'aim' && opening === null && (
           <div className="max-w-[26rem] rounded-xl bg-[#090B0F]/85 px-3 py-2 text-center text-sm leading-snug text-amber-200 text-balance">
-            This browser can't use the phone's graphics chip, so building will take very long. An update of the phone may fix that
+            {slow.problem
+              ? 'The fast way did not start, so building will take much longer'
+              : 'The app closed while starting the fast way last time, so it now uses the slow way. Building will take much longer'}
+            {slow.problem && <span className="mt-1 block text-xs break-words text-slate-300">Reason: {slow.problem.slice(0, 140)}</span>}
+            <button
+              type="button"
+              onClick={tryFast}
+              className="pointer-events-auto mx-auto mt-2 flex min-h-[44px] items-center rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100"
+            >
+              Try the fast way again
+            </button>
           </div>
         )}
       </div>

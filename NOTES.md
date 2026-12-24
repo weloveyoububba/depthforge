@@ -14,6 +14,11 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-23, owner's Claude, v39: why the in-hand scan is slow, and a log to copy
+- **Why:** the owner's iPhone got past "Starting the outline AI" but used the slow way, and the message blamed the browser whatever the cause.
+- **What:** the in-hand screen now says whether the page was closed last time or what the graphics chip answered, with a button "Try the fast way again". The About box has "Copy app log" (`logText` in `journal.ts`: browser, graphics limits, what the app did and when; no pictures).
+- **Tested:** in Chromium, both causes, the retry and the copying. **Not tested:** a real iPhone. The cause on the owner's phone is still open.
+
 ### 2026-12-23, owner's Claude, v38: Flash button in Live Scan
 - **Why:** the owner scans in dark rooms and asked for it.
 - **What:** new `useFlash.ts` (the `torch` setting of the rear camera), a Flash button next to Exit in every scan mode, and "Too dark. Tap Flash at the top" in the in-hand scan. The button only shows where the camera has a light. It goes off with the camera, and comes back on when the app does.
