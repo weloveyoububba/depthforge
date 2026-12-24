@@ -14,6 +14,15 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-23, owner's Claude, v41: the in-hand scan keeps off the graphics chip on iPhones
+- **Why:** the owner's log is clear. On his iPhone both AIs of the in-hand scan close the page 3 to 6 seconds after starting on the graphics chip, every time. On the processor the outline AI is ready in 1 to 3 s and got through step 1 in under 6 minutes, but then step 2 tried the chip again.
+- **iPhones and iPads use the processor from the start** (`isIPhone`, `handAiIsSlow` in `outlineClient.ts`). Elsewhere one crash now counts for both AIs. Why the chip fails there is not known.
+- **Tracking AI in two halves on the processor** (`models/spots-look`, `models/spots-follow`, `spotAiInParts`): same answers to the last digit, about a quarter less time as pictures shared by two runs are looked at once. The model's own heap falls from 995 to 627 MB, but the page as a whole still peaks at about 1.3 GB. If phones close at step 2, next cut: keep the features outside and only hand over what GridSample needs, 8 pictures at a time.
+- **Finished steps are kept** (`keepPart`), so building again goes on where it stopped. If step 2 itself closes the page, the next try leaves the tracking AI out. That gives a much rougher item.
+- **At most 240 pictures** are followed on the processor.
+- **Depth AI gets a fresh try on the graphics chip** (`depthforge-gpu-v2`): it ran there up to v34, and was probably only blamed for the crash of its neighbour in v36.
+- **Tested** in Chromium posing as an iPhone: crash in step 4 and in step 2, both built to the end. **Not tested:** a real iPhone.
+
 ### 2026-12-23, owner's Claude, v40: an in-hand scan that was cut short can really be built again
 - **Why:** on the owner's iPhone the page closed while building. Reopening the scan then failed after 5 seconds with "Couldn't follow your item", and "Packing the recording" never ended.
 - **Pictures are kept as bytes** (`handKeep.ts`), 16 at a time. They were Blobs, which an iPhone may only point at and lose with the page. That is the likely cause, not proven.

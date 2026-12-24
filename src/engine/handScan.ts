@@ -68,7 +68,10 @@ export interface HandScanTools {
   align: (input: AlignInput, onStep: (share: number) => void) => Promise<Aligned | null>;
   onStep: (step: 1 | 2 | 3 | 4 | 5, label: string, share: number) => void;
   stopped: () => boolean;
+  /** The depth AI runs on the graphics chip */
   fast: boolean;
+  /** The AIs that cut the item out and follow it do too */
+  fastHand: boolean;
 }
 
 export interface HandResult {
@@ -80,10 +83,12 @@ export interface HandResult {
 
 /** The turning is followed through this many pictures at most. A longer recording is thinned out evenly */
 const MOST_PICTURES = 480;
+/** The same without a usable graphics chip, where 16 pictures take half a minute */
+const SLOW_PICTURES = 240;
 /** The item is cut out of this many at most, and about so many a second: between two of those it can't have changed much */
 const MOST_CUT_OUT = 220;
 const CUT_OUT_RATE = 7.5;
-/** The same without a usable graphics chip, where every picture takes ten seconds */
+/** The same without a usable graphics chip, where every picture takes five seconds */
 const SLOW_CUT_OUT = 70;
 /** Field of view of a phone's main camera over the long side, to begin with; the solving corrects it */
 const HAND_FOV = 69;
@@ -138,8 +143,8 @@ export function pickPictures(all: HandPicture[], rate: number, most: number): Ha
 
 export async function buildHandScan(capture: HandCapture, tools: HandScanTools, depthScale: number): Promise<HandResult | null> {
   // The camera gives a little under or over its rate, so nothing is thinned out just for that
-  const moments = pickPictures(capture.pictures, 40, MOST_PICTURES);
-  const pictures = pickPictures(moments, CUT_OUT_RATE, tools.fast ? MOST_CUT_OUT : SLOW_CUT_OUT);
+  const moments = pickPictures(capture.pictures, 40, tools.fastHand ? MOST_PICTURES : SLOW_PICTURES);
+  const pictures = pickPictures(moments, CUT_OUT_RATE, tools.fastHand ? MOST_CUT_OUT : SLOW_CUT_OUT);
   if (pictures.length < 12 || !capture.taps.length) return why('too few pictures');
 
   // --- 1. The item cut out of the hand and the room

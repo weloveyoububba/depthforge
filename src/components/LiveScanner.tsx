@@ -44,6 +44,7 @@ import { PhoneSensorTracker, type SensorTelemetry } from '../engine/sensorTracke
 import { HandScanner } from './HandScanner';
 import { useFlash } from './useFlash';
 import { hasKeptHand } from '../engine/handKeep';
+import { handAiIsSlow } from '../engine/outlineClient';
 
 interface LiveScannerProps {
   open: boolean;
@@ -1653,7 +1654,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
               {job.secondsLeft !== null
                 ? `About ${job.secondsLeft} seconds left in this step. `
                 : inHand
-                  ? 'This takes about 5 minutes, more for a long recording. '
+                  ? `This takes about ${handAiIsSlow() ? 15 : 5} minutes, more for a long recording. `
                   : 'The whole build takes about 2 to 3 minutes. '}
               You can put the phone down. Keep this screen open.
             </div>

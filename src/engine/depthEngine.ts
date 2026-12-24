@@ -55,7 +55,8 @@ const LOAD_STALL_MS = 60000;
  * down. A note is kept while it is being tried: if the page comes back and the note is still there,
  * the last try crashed, and the dependable slower method is used from then on.
  */
-const GPU_NOTE = 'depthforge-gpu-v1';
+// v2: until v36 this AI was also blamed when one of the in-hand scan took the page down next to it
+const GPU_NOTE = 'depthforge-gpu-v2';
 const gpuNote = {
   get: () => {
     try {

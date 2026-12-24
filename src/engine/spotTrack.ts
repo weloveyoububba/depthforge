@@ -32,7 +32,8 @@ export interface SpotAnswer {
 }
 
 /** pictures: SPOT_SPAN of them, red, green and blue one after the other, -1 to 1. spots: picture, y and x of each */
-export type SpotAi = (pictures: Float32Array, spots: Float32Array) => Promise<SpotAnswer>;
+/** `names` tells the pictures apart, so that work on one that was there in the last run need not be done again */
+export type SpotAi = (pictures: Float32Array, spots: Float32Array, names?: number[]) => Promise<SpotAnswer>;
 
 /** One spot of the item, wherever it was seen */
 export interface Spot {
@@ -228,12 +229,12 @@ export function watchSpots(
     crisp.set(i, crispness(px, on));
   };
   /** Where the spots chosen in one of the 32 pictures are in all of them */
-  const ask = async (list: { x: number; y: number }[], at: number): Promise<{ x: number; y: number; ok: boolean }[][]> => {
+  const ask = async (list: { x: number; y: number }[], at: number, names?: number[]): Promise<{ x: number; y: number; ok: boolean }[][]> => {
     const spots = new Float32Array(SPOTS * 3);
     list.forEach((s, k) => spots.set([at, s.y + 0.5, s.x + 0.5], k * 3));
     // Always the same number, as the model file is made for that
     for (let k = list.length; k < SPOTS; k++) spots.copyWithin(k * 3, 0, 3);
-    const a = await tools.ai(feed, spots);
+    const a = await tools.ai(feed, spots, names);
     return list.map((_, k) =>
       Array.from({ length: SPOT_SPAN }, (_, t) => {
         const q = k * SPOT_SPAN + t;
@@ -321,7 +322,7 @@ export function watchSpots(
       const list = from < 0 ? [] : chosen.get(from)!;
       if (!list.length) return;
       used.add(from);
-      (await ask(list, from - start)).forEach((way, k) => {
+      (await ask(list, from - start, Array.from({ length: SPOT_SPAN }, (_, t) => start + t))).forEach((way, k) => {
         const part = { x: Float32Array.from(way, (p) => p.x), y: Float32Array.from(way, (p) => p.y), ok: Uint8Array.from(way, (p) => (p.ok ? 1 : 0)), from: start };
         const id = from * 1000 + k;
         parts.set(id, [...(parts.get(id) ?? []), part]);

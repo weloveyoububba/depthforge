@@ -63,6 +63,15 @@ let closedAt = -Infinity;
 export const aiClosed = (): void => void (closedAt = performance.now());
 const PAUSE_MS = 900;
 
+/**
+ * On an iPhone (iOS 18, Safari 27) both AIs take the whole page down within seconds of starting on the graphics chip, although
+ * the depth AI runs well there. So iPhones and iPads use the processor from the start.
+ */
+export const isIPhone = (): boolean => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+/** Whether the AIs of the in-hand scan have to do without the graphics chip here */
+export const handAiIsSlow = (): boolean => HandAi.spared() || !(navigator as { gpu?: unknown }).gpu;
+
 /** One of the two AIs of the in-hand scan, in the background. Closing it gives its memory back, which the next step needs */
 class HandAi {
   private worker: Worker | null = null;
@@ -78,6 +87,11 @@ class HandAi {
 
   constructor(private readonly which: Which) {}
 
+  /** The graphics chip is not even tried */
+  static spared(): boolean {
+    return handAiCrashed() || isIPhone();
+  }
+
   /** Tries the graphics chip first, then the processor */
   open(onProgress?: (share: number) => void): Promise<void> {
     if (this.opening) return this.opening;
@@ -88,7 +102,7 @@ class HandAi {
       // Closed again meanwhile
       if (this.turn !== turn) throw new Error('closed');
       this.problem = '';
-      if (read()[this.which] === 'no') return this.start('wasm', onProgress);
+      if (HandAi.spared()) return this.start('wasm', onProgress);
       try {
         await this.start('webgpu', onProgress);
       } catch (err) {

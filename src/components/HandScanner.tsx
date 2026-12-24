@@ -7,15 +7,16 @@ import type { StudioScene } from '../types/studio';
 import { aiIsFast, estimateFrameDepth, makeRoomForOtherAi, releaseAi } from '../engine/depthEngine';
 import { measureScanInBackground, solveHandInBackground, alignOutlinesInBackground } from '../engine/fusionClient';
 import { HandRecorder, RATE, withLoad } from '../engine/handRecorder';
-import { dropHand, keepHand, keptHand, noteHand, type KeptHand } from '../engine/handKeep';
+import { dropHand, keepHand, keepPart, keptHand, keptPart, noteHand, type KeptHand } from '../engine/handKeep';
 import { packHand } from '../engine/handFile';
 import { buildHandScan, type HandPicture } from '../engine/handScan';
 import { HandCoach, TOO_DARK } from '../engine/handWatch';
-import { isOn, type Outline, type Tap } from '../engine/itemOutline';
+import { isOn, type Followed, type Outline, type Tap } from '../engine/itemOutline';
 import { CopyLogButton } from './CopyLogButton';
 import { doing, jot } from '../engine/journal';
-import { aiClosed, Outliner, SpotFollower, forgetHandAiCrash } from '../engine/outlineClient';
+import { aiClosed, Outliner, SpotFollower, forgetHandAiCrash, handAiIsSlow, isIPhone } from '../engine/outlineClient';
 import type { Pixels } from '../engine/scanFlow';
+import type { Spot } from '../engine/spotTrack';
 import type { ScanOutcome } from '../engine/scanSolver';
 import type { PhoneSensorTracker } from '../engine/sensorTracker';
 import { stayAwake } from '../engine/stayAwake';
@@ -47,6 +48,9 @@ interface HandScannerProps {
 }
 
 type Phase = 'aim' | 'check' | 'film' | 'pause' | 'full' | 'build' | 'lost';
+
+/** Tells one choice of pictures from another. The number in front goes up when a step finds something else in the same ones */
+const tagOf = (list: HandPicture[]): string => `1 ${list.length} ${list.reduce((s, p) => s + p.time, 0).toFixed(3)}`;
 
 const asFile = (b: Blob): File => new File([b], 'hand-recording.dfscan', { type: b.type });
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -416,7 +420,8 @@ export const HandScanner: React.FC<HandScannerProps> = ({
         { pictures, taps },
         {
           // Where the phone gave up before, it is spared the second time
-          fast: aiIsFast() && again?.step !== 1,
+          fast: aiIsFast(),
+          fastHand: !handAiIsSlow() && !outlinerRef.current.slow,
           stopped,
           ai: async (p, rgb, gw, gh) => {
             const small = paint(p, 518);
@@ -427,24 +432,42 @@ export const HandScanner: React.FC<HandScannerProps> = ({
           },
           measure: measureScanInBackground,
           follow: async (list, taps, onStep) => {
+            const before = await keptPart<Followed>('outlines', tagOf(list));
+            if (before) {
+              jot('step 1 was done already');
+              return before;
+            }
             const got = await outlinerRef.current.follow(list.map((p) => p.blob), taps, onStep);
             if (outlinerRef.current.slow) slowly.push('outline');
             // Its memory is needed for the 3D work
             outlinerRef.current.close();
+            if (got && !stopped()) await keepPart('outlines', tagOf(list), got);
             return got;
           },
           spots: async (list, outlines, onStep) => {
-            if (again?.step === 2) return { spots: [] };
+            const before = await keptPart<Spot[]>('spots', tagOf(list));
+            if (before) {
+              jot('step 2 was done already');
+              return { spots: before };
+            }
+            // The gentlest way took the page down too: the details in the pictures have to do
+            if (again?.step === 2 && (await keptPart('spots tried', tagOf(list)))) {
+              jot('step 2 left out, it was too much for this phone');
+              return { spots: [] };
+            }
+            if (handAiIsSlow()) await keepPart('spots tried', tagOf(list), true);
             const follower = new SpotFollower();
             followerRef.current = follower;
             try {
               const spots = await follower.follow(list.map((p) => p.blob), list.map((p) => ({ width: p.width, height: p.height })), outlines, onStep);
               if (follower.slow) slowly.push('spots');
+              if (!stopped()) await keepPart('spots', tagOf(list), spots);
               // Every look takes as long as a run, which is only bearable on a graphics chip
               return { spots, across: follower.slow ? undefined : (moments) => follower.across(moments), done: () => follower.close() };
             } catch (err) {
               // The details in the pictures may still be enough
               console.warn('Following spots failed:', err);
+              jot(`step 2 went without the tracking AI: ${String(err)}`);
               follower.close();
               return { spots: [] };
             }
@@ -665,17 +688,19 @@ export const HandScanner: React.FC<HandScannerProps> = ({
         </div>
         {slow && phase === 'aim' && opening === null && (
           <div className="max-w-[26rem] rounded-xl bg-[#090B0F]/85 px-3 py-2 text-center text-sm leading-snug text-amber-200 text-balance">
-            {slow.problem
-              ? 'The fast way did not start, so building will take much longer'
-              : 'The app closed while using the fast way last time, so it now uses the slow way. Building will take much longer'}
+            {isIPhone()
+              ? 'Keep it short: 15 to 25 seconds is enough. Building then takes about 15 minutes on an iPhone, with this screen open'
+              : slow.problem
+                ? 'The fast way did not start, so building will take much longer'
+                : 'The app closed while using the fast way last time, so it now uses the slow way. Building will take much longer'}
             {slow.problem && <span className="mt-1 block text-xs break-words text-slate-300">Reason: {slow.problem.slice(0, 140)}</span>}
-            <button
+            {!isIPhone() && <button
               type="button"
               onClick={tryFast}
               className="pointer-events-auto mx-auto mt-2 flex min-h-[44px] items-center rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100"
             >
               Try the fast way again
-            </button>
+            </button>}
           </div>
         )}
       </div>

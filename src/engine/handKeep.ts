@@ -113,6 +113,15 @@ export async function keptHand(): Promise<KeptHand | null> {
   });
 }
 
+/** What a finished step of building it found, so that this step need not be done again. `tag` tells whether it still fits */
+export async function keepPart(name: string, tag: string, value: unknown): Promise<void> {
+  await using((db) => deal(db, 'readwrite', (t) => void t.put({ tag, value }, `part ${name}`)));
+}
+export async function keptPart<T>(name: string, tag: string): Promise<T | null> {
+  const part = await using((db) => deal<{ tag: string; value: T } | undefined>(db, 'readonly', (t) => t.get(`part ${name}`)));
+  return part?.tag === tag ? part.value : null;
+}
+
 export async function dropHand(): Promise<void> {
   await using((db) => deal(db, 'readwrite', (t) => void t.clear()));
 }

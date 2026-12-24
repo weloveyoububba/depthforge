@@ -66,7 +66,7 @@ export async function logText(): Promise<string> {
   } catch (err) {
     lines.push(`graphics: ${String(err)}`);
   }
-  for (const key of ['depthforge-gpu-v1', 'depthforge-hand-ai-v37']) {
+  for (const key of ['depthforge-gpu-v2', 'depthforge-hand-ai-v37']) {
     try {
       lines.push(`${key}: ${localStorage.getItem(key) ?? 'none'}`);
     } catch {

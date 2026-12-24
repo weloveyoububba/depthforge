@@ -11,8 +11,8 @@ import { SPOT_SIGHT, SPOT_SPAN, SPOTS, watchSpots, type SpotAi, type SpotWatch }
  */
 const LIBRARY = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm';
 /** Folders below public/models. A new version of a file needs a new name, as phones keep the old one for good */
-const MODELS = { outline: 'outline', spots: 'spots' };
-type Which = keyof typeof MODELS;
+const MODELS = { outline: 'outline', spots: 'spots', look: 'spots-look', follow: 'spots-follow' };
+type Model = keyof typeof MODELS;
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -22,7 +22,7 @@ interface Loaded {
   run: (feeds: Record<string, [string, Float32Array | Int32Array | Uint8Array, number[]]>) => Promise<Record<string, Float32Array>>;
 }
 
-async function load(which: Which, device: 'webgpu' | 'wasm'): Promise<Loaded> {
+async function load(which: Model, device: 'webgpu' | 'wasm'): Promise<Loaded> {
   const lib: any = await import(/* @vite-ignore */ LIBRARY);
   // They come with the app itself, not from the library's own model store
   lib.env.allowRemoteModels = false;
@@ -45,7 +45,8 @@ async function load(which: Which, device: 'webgpu' | 'wasm'): Promise<Loaded> {
     run: async (feeds) => {
       const out = await model(Object.fromEntries(Object.entries(feeds).map(([k, [kind, data, dims]]) => [k, new lib.Tensor(kind, data, dims)])));
       // The answers may live in memory the next run writes over
-      const own = Object.fromEntries(Object.entries(out).map(([k, t]: [string, any]) => [k, Float32Array.from(t.data as Float32Array)]));
+      // On the processor they are a copy already, and another one of these sizes would only be waste
+      const own = Object.fromEntries(Object.entries(out).map(([k, t]: [string, any]) => [k, device === 'wasm' ? (t.data as Float32Array) : Float32Array.from(t.data as Float32Array)]));
       for (const t of Object.values(out)) (t as any)?.dispose?.();
       return own;
     },
@@ -73,6 +74,58 @@ const spotAi =
     const out = await run({ pictures: ['float32', pictures, [SPOT_SPAN, 3, SPOT_SIGHT, SPOT_SIGHT]], spots: ['float32', spots, [SPOTS, 3]] });
     return { places: out.places, hidden: out.hidden, unsure: out.unsure };
   };
+
+/** What the first half finds in the pictures, at three sizes: numbers for each picture */
+const FOUND = { low: [256, 32, 32], mid: [128, 64, 64], high: [64, 128, 128] } as const;
+type Layer = keyof typeof FOUND;
+const LAYERS = Object.keys(FOUND) as Layer[];
+const LOOK_AT = 8;
+const FOLLOW_AT = 28;
+
+/**
+ * The same AI in two halves, for the processor. In one piece it takes a gigabyte, which a phone may not have. The first half
+ * looks at the pictures, 8 at a time, and what it finds is kept for the next run, which shares many of them. The second half
+ * follows the spots, 28 at a time. The answers are the same to the last digit.
+ */
+const spotAiInParts = (look: Loaded, follow: Loaded): SpotAi => {
+  const one = (l: Layer) => FOUND[l][0] * FOUND[l][1] * FOUND[l][2];
+  const found = Object.fromEntries(LAYERS.map((l) => [l, new Float32Array(one(l) * SPOT_SPAN)])) as Record<Layer, Float32Array>;
+  let held: (number | null)[] = new Array(SPOT_SPAN).fill(null);
+  const size = 3 * SPOT_SIGHT * SPOT_SIGHT;
+  return async (pictures, spots, names) => {
+    const want: (number | null)[] = names ?? new Array(SPOT_SPAN).fill(null);
+    // The next run begins some pictures further on: what both share moves to its new place
+    const from = want.findIndex((w) => w !== null && held.includes(w));
+    const by = from < 0 ? 0 : held.indexOf(want[from]) - from;
+    const ready = want.map((w, t) => w !== null && from >= 0 && held[t + by] === w);
+    const first = ready.indexOf(true);
+    const last = ready.lastIndexOf(true);
+    if (by && first >= 0) for (const l of LAYERS) found[l].copyWithin(first * one(l), (first + by) * one(l), (last + 1 + by) * one(l));
+    // Not known until this run went well
+    held = new Array(SPOT_SPAN).fill(null);
+    const open = ready.flatMap((r, t) => (r && t >= first && t <= last ? [] : [t]));
+    const batch = new Float32Array(size * LOOK_AT);
+    for (let k = 0; k < open.length; k += LOOK_AT) {
+      const some = open.slice(k, k + LOOK_AT);
+      some.forEach((t, i) => batch.set(pictures.subarray(t * size, (t + 1) * size), i * size));
+      const out = await look.run({ pictures: ['float32', batch, [LOOK_AT, 3, SPOT_SIGHT, SPOT_SIGHT]] });
+      for (const l of LAYERS) some.forEach((t, i) => found[l].set(out[l].subarray(i * one(l), (i + 1) * one(l)), t * one(l)));
+    }
+    held = want;
+    const answer = { places: new Float32Array(SPOTS * SPOT_SPAN * 2), hidden: new Float32Array(SPOTS * SPOT_SPAN).fill(99), unsure: new Float32Array(SPOTS * SPOT_SPAN).fill(99) };
+    for (let k = 0; k < SPOTS; k += FOLLOW_AT) {
+      const some = spots.slice(k * 3, (k + FOLLOW_AT) * 3);
+      // Fewer spots than the AI takes are filled up with the first one, and a part of only those tells nothing new
+      if (k && some.every((v, i) => v === spots[i % 3])) continue;
+      const out = await follow.run({
+        ...Object.fromEntries(LAYERS.map((l) => [l, ['float32', found[l], [SPOT_SPAN, ...FOUND[l]]] as [string, Float32Array, number[]]])),
+        spots: ['float32', some, [FOLLOW_AT, 3]],
+      });
+      for (const name of ['places', 'hidden', 'unsure'] as const) answer[name].set(out[name], (k * answer[name].length) / SPOTS);
+    }
+    return answer;
+  };
+};
 
 /**
  * One canvas for every size that is needed. Safari frees the old memory of a resized canvas only much later, and with several
@@ -210,7 +263,8 @@ scope.onmessage = async (event: MessageEvent<any>) => {
   try {
     if (m.type === 'load') {
       slow = m.device !== 'webgpu';
-      const got = await load(m.which, m.device);
+      const parts = m.which === 'spots' && slow;
+      const got = await load(parts ? 'look' : m.which, m.device);
       // The model is in: the wait for the first run starts from here
       scope.postMessage({ type: 'alive' });
       const alive = <A extends unknown[], R>(f: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
@@ -221,7 +275,7 @@ scope.onmessage = async (event: MessageEvent<any>) => {
       };
       // Only a graphics chip needs proving, and on the processor it would add half a minute to every opening
       if (m.which === 'spots') {
-        spot = spotAi(got);
+        spot = parts ? spotAiInParts(got, await load('follow', m.device)) : spotAi(got);
         if (m.device === 'webgpu') await proveSpots(alive(spot));
       } else {
         outline = outlineAi(got);
