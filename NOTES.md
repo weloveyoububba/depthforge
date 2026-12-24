@@ -14,6 +14,14 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-23, owner's Claude, v40: an in-hand scan that was cut short can really be built again
+- **Why:** on the owner's iPhone the page closed while building. Reopening the scan then failed after 5 seconds with "Couldn't follow your item", and "Packing the recording" never ended.
+- **Pictures are kept as bytes** (`handKeep.ts`), 16 at a time. They were Blobs, which an iPhone may only point at and lose with the page. That is the likely cause, not proven.
+- **Errors are no longer blamed on the light:** the screen says it was the app and why, the recording stays, and "Try again" builds the same pictures again. Only a scan that truly could not be followed is dropped.
+- **Less memory:** the 3D viewer gives back its drawing area during an in-hand scan (`resting` in Viewport3D). `outlineWorker.ts` and `withLoad` keep one canvas per size instead of resizing one for every picture, as Safari frees those late.
+- **Log:** `doing()` in `journal.ts` keeps one line on what runs right now, so after a crash the log tells the step and picture. "Copy app log" is on the unfinished scan card too.
+- **Tested** in Chromium: page crashed on purpose at picture 2, reopened, built to the end; AI made to fail, then "Try again". **Not tested:** a real iPhone. What closes the page there is still open. Without the graphics chip the tracking AI takes the page to 1.4 GB, which may be too much.
+
 ### 2026-12-23, owner's Claude, v39: why the in-hand scan is slow, and a log to copy
 - **Why:** the owner's iPhone got past "Starting the outline AI" but used the slow way, and the message blamed the browser whatever the cause.
 - **What:** the in-hand screen now says whether the page was closed last time or what the graphics chip answered, with a button "Try the fast way again". The About box has "Copy app log" (`logText` in `journal.ts`: browser, graphics limits, what the app did and when; no pictures).

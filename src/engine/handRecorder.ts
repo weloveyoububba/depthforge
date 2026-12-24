@@ -46,9 +46,14 @@ const drop = (c: HTMLCanvasElement | null): void => {
 
 /** Packed pictures that can be opened when they are needed */
 export function withLoad(list: Omit<HandPicture, 'load'>[]): HandPicture[] {
-  const canvas = canvasOf(1, 1);
-  const pen = canvas.getContext('2d', { willReadFrequently: true })!;
-  // One at a time: they share a canvas, and two full pictures at once would be a waste of memory
+  // One for each of the two sizes: a canvas that changes its size all the time leaves its old memory behind on an iPhone
+  const pens = new Map<number, CanvasRenderingContext2D>();
+  const penFor = (w: number, h: number) => {
+    let pen = pens.get(w);
+    if (!pen || pen.canvas.height !== h) pens.set(w, (pen = canvasOf(w, h).getContext('2d', { willReadFrequently: true })!));
+    return pen;
+  };
+  // One at a time: two full pictures at once would be a waste of memory
   let turn: Promise<unknown> = Promise.resolve();
   const open = async (s: Omit<HandPicture, 'load'>): Promise<Pixels> => {
     const url = URL.createObjectURL(s.blob);
@@ -56,8 +61,7 @@ export function withLoad(list: Omit<HandPicture, 'load'>[]): HandPicture[] {
       const img = new Image();
       img.src = url;
       await img.decode();
-      if (canvas.width !== s.width) canvas.width = s.width;
-      if (canvas.height !== s.height) canvas.height = s.height;
+      const pen = penFor(s.width, s.height);
       pen.drawImage(img, 0, 0, s.width, s.height);
       return { data: pen.getImageData(0, 0, s.width, s.height).data, width: s.width, height: s.height };
     } finally {

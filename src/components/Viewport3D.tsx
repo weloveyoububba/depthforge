@@ -40,6 +40,8 @@ interface Viewport3DProps {
   touchMode: TouchControlMode;
   cameraAction: CameraAction | null;
   onStatsChange: (stats: SceneStats) => void;
+  /** Covered by something that needs the memory: the drawing area is given back until this ends */
+  resting?: boolean;
 }
 
 interface CameraGoal {
@@ -187,12 +189,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   touchMode,
   cameraAction,
   onStatsChange,
+  resting = false,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
   const onStatsChangeRef = useRef(onStatsChange);
   onStatsChangeRef.current = onStatsChange;
+  const restingRef = useRef(resting);
+  restingRef.current = resting;
 
   const onUserCameraTakeoverRef = useRef(onUserCameraTakeover);
   onUserCameraTakeoverRef.current = onUserCameraTakeover;
@@ -729,7 +734,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             }
           }
 
-          renderer.render(scene, camera);
+          if (!restingRef.current) renderer.render(scene, camera);
         } catch (renderErr) {
           console.error('Viewport render frame skipped:', renderErr);
         }
@@ -841,6 +846,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const h = Math.max(1, Math.floor(entry.contentRect.height));
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      if (restingRef.current) return;
       renderer.setSize(w, h);
       requestRender();
     });
@@ -969,6 +975,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const eng = engineRef.current;
+    const container = mountRef.current;
+    if (!eng || !container || !resting) return;
+    eng.renderer.setSize(1, 1, false);
+    return () => {
+      eng.renderer.setSize(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight));
+      eng.requestRender();
+    };
+  }, [resting]);
 
   // Update touch gesture mode (1-finger Orbit/Tilt vs 1-finger Pan for mobile ease of use)
   useEffect(() => {

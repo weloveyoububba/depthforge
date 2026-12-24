@@ -55,6 +55,8 @@ interface LiveScannerProps {
   onLiveFramesUpdate: (frames: DepthFrame[], activeIndex: number) => void;
   onFinishScan: (scene: StudioScene, photogrammetry?: PhotogrammetryReport, outcome?: ScanOutcome) => void | Promise<void>;
   onCancel: () => void;
+  /** The in-hand scan is on screen, which needs all the memory there is */
+  onInHand?: (on: boolean) => void;
   /** A finished scan of an item to add to: the item has been turned over, and this scan supplies the side it stood on */
   addTo?: StudioScene | null;
   /** The two scans could not be put together; the first one still stands */
@@ -222,6 +224,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
   onLiveFramesUpdate,
   onFinishScan,
   onCancel,
+  onInHand,
   addTo = null,
   onAddFailed,
   onKeepScan,
@@ -870,6 +873,12 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
       void captureKeyframe(false);
     }
   };
+
+  useEffect(() => {
+    if (!open || !inHand) return;
+    onInHand?.(true);
+    return () => onInHand?.(false);
+  }, [open, inHand, onInHand]);
 
   // An in-hand scan that was cut short is offered again first
   useEffect(() => {

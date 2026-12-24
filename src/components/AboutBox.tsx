@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { logText } from '../engine/journal';
+import React, { useEffect, useRef } from 'react';
+import { CopyLogButton } from './CopyLogButton';
 import { X } from './icons';
 
 interface AboutBoxProps {
@@ -9,8 +9,6 @@ interface AboutBoxProps {
 
 /** A few words about the app and who made it */
 export const AboutBox: React.FC<AboutBoxProps> = ({ version, onClose }) => {
-  const [log, setLog] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const closeRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -21,18 +19,6 @@ export const AboutBox: React.FC<AboutBoxProps> = ({ version, onClose }) => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-
-  const copyLog = async () => {
-    const text = logText(version);
-    try {
-      // An iPhone only allows this straight from the tap, so it gets the text as a promise
-      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) })]);
-      setCopied(true);
-    } catch {
-      // Not allowed here: it can still be picked by hand below
-    }
-    setLog(await text);
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-5" onClick={onClose}>
@@ -62,18 +48,10 @@ export const AboutBox: React.FC<AboutBoxProps> = ({ version, onClose }) => {
         <p className="mt-4 border-t border-white/8 pt-3 text-sm text-slate-300">
           Made and developed by <span className="font-semibold text-slate-50">T&amp;T Apps</span>
         </p>
-        <button
-          type="button"
-          onClick={() => void copyLog()}
-          className="mt-4 flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100"
-        >
-          {copied ? 'Copied. Paste it in a message' : 'Copy app log'}
-        </button>
-        {log === null ? (
-          <p className="mt-2 text-xs leading-relaxed text-slate-400">For finding problems. It lists what the app did and when, no pictures.</p>
-        ) : (
-          <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-black/40 p-2 text-[11px] leading-snug break-words whitespace-pre-wrap text-slate-300 select-text">{log}</pre>
-        )}
+        <div className="mt-4">
+          <CopyLogButton />
+        </div>
+        <p className="mt-2 text-xs leading-relaxed text-slate-400">For finding problems. It lists what the app did and when, no pictures.</p>
       </div>
     </div>
   );

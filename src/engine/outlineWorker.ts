@@ -74,8 +74,24 @@ const spotAi =
     return { places: out.places, hidden: out.hidden, unsure: out.unsure };
   };
 
-const canvas = new OffscreenCanvas(1, 1);
-const pen = canvas.getContext('2d', { willReadFrequently: true })!;
+/**
+ * One canvas for every size that is needed. Safari frees the old memory of a resized canvas only much later, and with several
+ * sizes for each of a few hundred pictures that adds up until the phone closes the page.
+ */
+const pens = new Map<string, OffscreenCanvasRenderingContext2D>();
+function penFor(w: number, h: number): OffscreenCanvasRenderingContext2D {
+  const key = `${w} ${h}`;
+  let pen = pens.get(key);
+  if (!pen) {
+    if (pens.size > 5) {
+      for (const old of pens.values()) old.canvas.width = old.canvas.height = 0;
+      pens.clear();
+    }
+    pens.set(key, (pen = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })!));
+    pen.imageSmoothingQuality = 'high';
+  }
+  return pen;
+}
 let shown: ImageBitmap | null = null;
 
 /** One picture at a time: opening the next lets go of the last */
@@ -84,18 +100,16 @@ async function open(blob: Blob): Promise<Picture> {
   shown?.close();
   shown = b;
   const { width, height } = b;
-  const paint = (w: number, h: number, draw: () => void): Uint8ClampedArray => {
-    canvas.width = w;
-    canvas.height = h;
-    pen.imageSmoothingQuality = 'high';
-    draw();
+  const paint = (w: number, h: number, draw: (pen: OffscreenCanvasRenderingContext2D) => void): Uint8ClampedArray => {
+    const pen = penFor(w, h);
+    draw(pen);
     return pen.getImageData(0, 0, w, h).data;
   };
   return {
     width,
     height,
     square: (v, size) =>
-      paint(size, size, () => {
+      paint(size, size, (pen) => {
         pen.fillStyle = `rgb(${PLAIN.join(' ')})`;
         pen.fillRect(0, 0, size, size);
         const k = size / v.side;
@@ -119,7 +133,7 @@ async function open(blob: Blob): Promise<Picture> {
       const k = Math.min(1, long / Math.max(width, height));
       const w = Math.round(width * k);
       const h = Math.round(height * k);
-      const px = paint(w, h, () => pen.drawImage(b, 0, 0, w, h));
+      const px = paint(w, h, (pen) => pen.drawImage(b, 0, 0, w, h));
       const g = new Float32Array(w * h);
       for (let i = 0, q = 0; i < g.length; i++, q += 4) g[i] = 0.3 * px[q] + 0.59 * px[q + 1] + 0.11 * px[q + 2];
       return { g, w, h, k };

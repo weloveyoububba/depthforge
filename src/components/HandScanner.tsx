@@ -12,7 +12,8 @@ import { packHand } from '../engine/handFile';
 import { buildHandScan, type HandPicture } from '../engine/handScan';
 import { HandCoach, TOO_DARK } from '../engine/handWatch';
 import { isOn, type Outline, type Tap } from '../engine/itemOutline';
-import { jot } from '../engine/journal';
+import { CopyLogButton } from './CopyLogButton';
+import { doing, jot } from '../engine/journal';
 import { aiClosed, Outliner, SpotFollower, forgetHandAiCrash } from '../engine/outlineClient';
 import type { Pixels } from '../engine/scanFlow';
 import type { ScanOutcome } from '../engine/scanSolver';
@@ -125,7 +126,9 @@ export const HandScanner: React.FC<HandScannerProps> = ({
   /** What the taps so far mean, to tell a tap on the item from one beside it */
   const outlineRef = useRef<Outline | null>(null);
   /** The last recording, to send in when it could not be built */
-  const [lost, setLost] = useState<File | null>(null);
+  const [lost, setLost] = useState<File | 'failed' | null>(null);
+  /** What stopped the building, when it was not the pictures */
+  const [whyLost, setWhyLost] = useState<string | null>(null);
   const outlinerRef = useRef<Outliner>(null as unknown as Outliner);
   outlinerRef.current ??= new Outliner();
   const followerRef = useRef<SpotFollower | null>(null);
@@ -143,7 +146,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
   /** Goes up whenever running work should give up */
   const sessionRef = useRef(0);
   /** A recording that was still being built when the page went away */
-  const [left, setLeft] = useState<{ kept: KeptHand; file: File | null } | null>(null);
+  const [left, setLeft] = useState<{ kept: KeptHand; file: File | 'failed' | null } | null>(null);
 
   const takePicture = useCallback(() => {
     const video = videoRef.current;
@@ -240,8 +243,15 @@ export const HandScanner: React.FC<HandScannerProps> = ({
       if (over) return;
       if (!kept) return void openOutliner();
       setLeft({ kept, file: null });
-      const file = asFile(await packHand(withLoad(kept.pictures), kept.taps, 'hand', kept.step));
-      if (!over) setLeft((was) => was && { ...was, file });
+      try {
+        // Not next to the building, which needs the memory
+        const file = asFile(await packHand(withLoad(kept.pictures), kept.taps, 'hand', kept.step, () => over || phaseRef.current !== 'aim'));
+        if (!over) setLeft((was) => was && { ...was, file });
+      } catch (err) {
+        if (over || phaseRef.current !== 'aim') return;
+        jot(`packing failed: ${String(err)}`);
+        setLeft((was) => was && { ...was, file: 'failed' });
+      }
     });
     return () => {
       over = true;
@@ -385,6 +395,8 @@ export const HandScanner: React.FC<HandScannerProps> = ({
     const kept: string[] = [];
     let pack: (() => Promise<Blob>) | null = null;
     setLost(null);
+    setWhyLost(null);
+    let problemMet: string | null = null;
     const marks = [0, 0.22, 0.42, 0.66, 0.77];
     const spans = [0.22, 0.2, 0.24, 0.11, 0.16];
     try {
@@ -393,7 +405,9 @@ export const HandScanner: React.FC<HandScannerProps> = ({
       const tries = (again?.tries ?? 0) + 1;
       pack = () => packHand(pictures, taps, 'hand', again?.step);
       onKeepScan?.(pack);
-      await keepHand(pictures, taps, tries);
+      // Stored already when it is a second try
+      if (again) await noteHand(0, tries, pictures.length);
+      else await keepHand(pictures, taps, tries);
       if (stopped()) return;
       let at = 0;
       const began: number[] = [];
@@ -450,9 +464,10 @@ export const HandScanner: React.FC<HandScannerProps> = ({
             if (stopped()) return;
             if (step !== at) {
               began.push(performance.now());
-              void noteHand((at = step), tries);
+              void noteHand((at = step), tries, pictures.length);
               jot(`step ${step}`);
             }
+            doing(`step ${step}, ${label}`);
             onJob({ share: marks[step - 1] + spans[step - 1] * share, label, secondsLeft: null });
           },
         },
@@ -485,15 +500,36 @@ export const HandScanner: React.FC<HandScannerProps> = ({
       }
     } catch (err) {
       console.error('Building the item from the hand scan stopped:', err);
+      problemMet = err instanceof Error ? err.message : String(err);
+      if (!stopped()) jot(`building stopped: ${problemMet}`);
+    } finally {
+      doing(null);
     }
     for (const url of kept) URL.revokeObjectURL(url);
     // Left half way: the recording waits for the next time
     if (stopped()) return;
-    // From here on the screen itself offers it
-    await dropHand();
+    // From here on the screen itself offers it. After an error the pictures are still good, so they stay for another try
+    if (problemMet === null) await dropHand();
+    setWhyLost(problemMet);
     onJob(null);
     setPhase('lost');
-    void pack?.().then((copy) => !stopped() && setLost(asFile(copy)));
+    void pack?.().then(
+      (copy) => !stopped() && setLost(asFile(copy)),
+      (err) => {
+        if (stopped()) return;
+        jot(`packing failed: ${String(err)}`);
+        setLost('failed');
+      }
+    );
+  };
+
+  /** After an error the same pictures get another go, otherwise it starts over with the camera */
+  const anew = async () => {
+    const kept = whyLost === null ? null : await keptHand();
+    if (kept && kept.tries < 3) return finish(kept);
+    reset();
+    void openOutliner();
+    onCamera(true);
   };
 
   if (phase === 'build') return null;
@@ -501,26 +537,26 @@ export const HandScanner: React.FC<HandScannerProps> = ({
   if (phase === 'lost')
     return (
       <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center bg-[#090B0F] px-5">
-        <div role="alertdialog" aria-label="Couldn't follow the item" className="w-full max-w-sm rounded-2xl border border-white/12 bg-[#12161E] p-5">
-          <div className="text-base font-semibold text-slate-100">Couldn't follow your item</div>
+        <div role="alertdialog" aria-label="The item could not be built" className="w-full max-w-sm rounded-2xl border border-white/12 bg-[#12161E] p-5">
+          <div className="text-base font-semibold text-slate-100">{whyLost === null ? "Couldn't follow your item" : 'Something went wrong while building'}</div>
           <p className="mt-2 text-sm leading-relaxed text-slate-300">
-            Try again with good light. Hold the item well away from what is behind it, keep the phone still, turn it slowly, and
-            let as much of it show as you can.
+            {whyLost === null
+              ? 'Try again with good light. Hold the item well away from what is behind it, keep the phone still, turn it slowly, and let as much of it show as you can.'
+              : 'This is a problem in the app, not in your scan. The pictures are still on this phone.'}
           </p>
+          {whyLost !== null && (
+            <p className="mt-2 text-xs break-words text-slate-400">Reason: {whyLost.slice(0, 160)}</p>
+          )}
           <div className="mt-5 flex gap-2">
             <button
               type="button"
-              onClick={() => {
-                reset();
-                void openOutliner();
-                onCamera(true);
-              }}
+              onClick={() => void anew()}
               className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 text-sm font-semibold text-slate-950"
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
               Try again
             </button>
-            {lost ? (
+            {lost === 'failed' ? null : lost ? (
               <SaveFileButton file={lost} shareLabel="Save recording" quiet />
             ) : (
               <div className="flex min-h-[46px] flex-1 items-center justify-center text-sm text-slate-400">Packing the recording</div>
@@ -555,7 +591,9 @@ export const HandScanner: React.FC<HandScannerProps> = ({
                 Build it now
               </button>
             )}
-            {left.file ? (
+            {left.file === 'failed' ? (
+              <p className="text-center text-sm text-amber-200">The recording can't be opened any more. Please scan again</p>
+            ) : left.file ? (
               <SaveFileButton file={left.file} shareLabel="Save recording" quiet={left.kept.tries < 3} />
             ) : (
               <div className="flex min-h-[46px] items-center justify-center text-sm text-slate-400">Packing the recording</div>
@@ -572,6 +610,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
             >
               Delete it and scan again
             </button>
+            <CopyLogButton />
           </div>
         </div>
       </div>
@@ -628,7 +667,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
           <div className="max-w-[26rem] rounded-xl bg-[#090B0F]/85 px-3 py-2 text-center text-sm leading-snug text-amber-200 text-balance">
             {slow.problem
               ? 'The fast way did not start, so building will take much longer'
-              : 'The app closed while starting the fast way last time, so it now uses the slow way. Building will take much longer'}
+              : 'The app closed while using the fast way last time, so it now uses the slow way. Building will take much longer'}
             {slow.problem && <span className="mt-1 block text-xs break-words text-slate-300">Reason: {slow.problem.slice(0, 140)}</span>}
             <button
               type="button"

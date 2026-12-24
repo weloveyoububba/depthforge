@@ -26,8 +26,8 @@ async function smaller(p: HandPicture, canvas: HTMLCanvasElement): Promise<HandP
   return blob && blob.size < p.blob.size ? { ...p, width, height, blob } : p;
 }
 
-/** `stopped`: the step an earlier try at building it stopped at */
-export async function packHand(pictures: HandPicture[], taps: Tap[], app: string, stopped?: number): Promise<Blob> {
+/** `stopped`: the step an earlier try at building it stopped at. `over`: whether the file is still wanted */
+export async function packHand(pictures: HandPicture[], taps: Tap[], app: string, stopped?: number, over: () => boolean = () => false): Promise<Blob> {
   let list = pictures;
   const size = () => list.reduce((s, p) => s + p.blob.size, 0);
   // Too much to send: a gap between two pictures would hurt more than smaller ones do
@@ -38,7 +38,10 @@ export async function packHand(pictures: HandPicture[], taps: Tap[], app: string
     if (size() <= MOST_BYTES) break;
     const out: HandPicture[] = [];
     let turn = 0;
-    for (const p of list) out.push(spare && p.width === large && turn++ % spare === 0 ? p : await smaller(p, canvas));
+    for (const p of list) {
+      if (over()) throw new Error('not needed any more');
+      out.push(spare && p.width === large && turn++ % spare === 0 ? p : await smaller(p, canvas));
+    }
     list = out;
   }
   canvas.width = 0;

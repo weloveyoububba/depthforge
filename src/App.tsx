@@ -56,7 +56,7 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v39';
+const APP_VERSION = 'v40';
 keepJournal(APP_VERSION);
 
 const INITIAL_SETTINGS: ReconstructionSettings = {
@@ -133,6 +133,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   /** An in-hand scan was still being built when the app was closed */
   const [unfinishedHand, setUnfinishedHand] = useState(false);
+  const [inHand, setInHand] = useState(false);
   useEffect(() => void hasKeptHand().then(setUnfinishedHand), []);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   /** A finished solid, waiting for the tap that saves it */
@@ -936,6 +937,7 @@ export default function App() {
         touchMode={touchMode}
         cameraAction={cameraAction}
         onStatsChange={setStats}
+        resting={liveScanOpen && inHand}
       />
 
       {/* Minimal 3-Zone Top App Bar (Hidden while LiveScanner or MotionTracker overlay is active) */}
@@ -1186,6 +1188,7 @@ export default function App() {
           setLiveScanOpen(false);
           setLiveScanFrames([]);
         }}
+        onInHand={setInHand}
         addTo={flipBase}
         onKeepScan={(get) => setKeptScan(get && { get })}
         onAddFailed={(why) => {

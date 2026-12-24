@@ -23,15 +23,35 @@ export function jot(text: string): void {
   }
 }
 
+/** What is being done right now, one line written over and over. If the page is closed in the middle of it, it is still there */
+const NOW = 'depthforge-doing';
+export function doing(text: string | null): void {
+  try {
+    if (text === null) localStorage.removeItem(NOW);
+    else localStorage.setItem(NOW, text);
+  } catch {
+    // Storage unavailable
+  }
+}
+
 /** Marks where the page begins and where it is left on purpose, so that an end without a mark stands out */
-export function keepJournal(version: string): void {
+let version = '';
+export function keepJournal(running: string): void {
+  version = running;
+  try {
+    const last = localStorage.getItem(NOW);
+    if (last) jot(`the page was closed during: ${last}`);
+  } catch {
+    // Storage unavailable
+  }
+  doing(null);
   jot(`page opened, ${version}`);
   addEventListener('pagehide', () => jot('page left'));
   document.addEventListener('visibilitychange', () => jot(document.visibilityState === 'visible' ? 'in front again' : 'put away'));
 }
 
 /** The log as text to hand on, with what the browser offers on top */
-export async function logText(version: string): Promise<string> {
+export async function logText(): Promise<string> {
   const lines = [`DepthForge ${version}`, navigator.userAgent];
   try {
     const gpu = (navigator as any).gpu;

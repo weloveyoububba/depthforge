@@ -1,3 +1,4 @@
+import { jot } from './journal';
 import * as THREE from 'three';
 import type { DepthFrame } from '../types/studio';
 import type { Across, TurnInput } from './handSolve';
@@ -90,6 +91,7 @@ const HAND_FOV = 69;
 const middle = (a: number[], at = 0.5): number => (a.length ? a.slice().sort((p, q) => p - q)[Math.min(a.length - 1, Math.floor(a.length * at))] : 0);
 
 const why = (reason: string): null => {
+  jot(`gave up: ${reason}`);
   console.warn(`In-hand scan gave up: ${reason}`);
   return null;
 };
