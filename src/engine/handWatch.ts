@@ -255,9 +255,11 @@ export class HandWatch {
   }
 }
 
+export const TOO_DARK = 'Too dark. Turn on a light';
+
 /** What can be wrong, worst first. Each has to last a moment before it is said */
 const PROBLEMS: [string, (l: Look, phoneDegPerSec: number | null) => boolean][] = [
-  ['Too dark. Turn on a light', (l) => l.light < 42],
+  [TOO_DARK, (l) => l.light < 42],
   ['Hold the phone still', (l, phone) => (phone === null ? l.drift > 0.25 : phone > 14)],
   ['Slower, the picture is blurring', (l) => l.smear > 0.57 && l.speed > 0.1],
   ['Too close to be sharp. Move it back a little', (l) => l.smear > 0.6 && l.speed <= 0.1],

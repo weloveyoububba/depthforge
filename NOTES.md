@@ -14,6 +14,12 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-23, owner's Claude, v38: Flash button in Live Scan
+- **Why:** the owner scans in dark rooms and asked for it.
+- **What:** new `useFlash.ts` (the `torch` setting of the rear camera), a Flash button next to Exit in every scan mode, and "Too dark. Tap Flash at the top" in the in-hand scan. The button only shows where the camera has a light. It goes off with the camera, and comes back on when the app does.
+- **Mind:** `applyConstraints` replaces earlier wishes, so size and speed are passed again. iPhones can report the light wrongly in `getSettings`, so the state is kept in the app.
+- **Tested:** in Chromium with a made-up light, both modes. **Not tested:** a real iPhone.
+
 ### 2026-12-23, owner's Claude, v37: in-hand scan crashed the page on the owner's iPhone
 - **Why:** two screen recordings of v36. At "Starting the outline AI" the page closed and came back, until iOS showed "A problem repeatedly occurred". So the in-hand scan never ran on his phone. Most likely it ran out of memory: the depth AI was still open while the outline AI started.
 - **One AI at a time:** `makeRoomForOtherAi` (`depthEngine.ts`) waits for the depth AI and closes it before the outline AI opens, with a short pause (`aiClosed`), as the memory comes back a moment later. A recording left over is asked about before any AI opens.

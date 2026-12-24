@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Check, Pause, Play, RotateCcw } from './icons';
 import { SaveFileButton } from './SaveFileButton';
+import type { Flash } from './useFlash';
 import type { StudioScene } from '../types/studio';
 import { aiIsFast, estimateFrameDepth, makeRoomForOtherAi, releaseAi } from '../engine/depthEngine';
 import { measureScanInBackground, solveHandInBackground, alignOutlinesInBackground } from '../engine/fusionClient';
@@ -9,7 +10,7 @@ import { HandRecorder, RATE, withLoad } from '../engine/handRecorder';
 import { dropHand, keepHand, keptHand, noteHand, type KeptHand } from '../engine/handKeep';
 import { packHand } from '../engine/handFile';
 import { buildHandScan, type HandPicture } from '../engine/handScan';
-import { HandCoach } from '../engine/handWatch';
+import { HandCoach, TOO_DARK } from '../engine/handWatch';
 import { isOn, type Outline, type Tap } from '../engine/itemOutline';
 import { jot } from '../engine/journal';
 import { aiClosed, Outliner, SpotFollower } from '../engine/outlineClient';
@@ -29,6 +30,7 @@ interface HandScannerProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   sensorRef: React.RefObject<PhoneSensorTracker | null>;
   cameraReady: boolean;
+  flash: Flash;
   depthScale: number;
   /** Null when the AI is ready to use, otherwise what is wrong */
   checkAi: () => Promise<string | null>;
@@ -94,6 +96,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
   videoRef,
   sensorRef,
   cameraReady,
+  flash,
   depthScale,
   checkAi,
   onCamera,
@@ -580,7 +583,9 @@ export const HandScanner: React.FC<HandScannerProps> = ({
         ? (note ?? 'Paused')
         : phase === 'full'
           ? "That's all this phone can hold. Tap Finish"
-          : advice.line;
+          : advice.line === TOO_DARK && flash === 'off'
+            ? 'Too dark. Tap Flash at the top'
+            : advice.line;
 
   return (
     <>

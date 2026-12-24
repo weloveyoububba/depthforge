@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Scan,
   X,
+  Zap,
 } from './icons';
 import type { DepthEngineMode, DepthFrame, StudioScene } from '../types/studio';
 import {
@@ -41,6 +42,7 @@ import { drawFocusOverlay, findTappedItem, middleOf } from '../engine/focusObjec
 import { packScan } from '../engine/scanFile';
 import { PhoneSensorTracker, type SensorTelemetry } from '../engine/sensorTracker';
 import { HandScanner } from './HandScanner';
+import { useFlash } from './useFlash';
 import { hasKeptHand } from '../engine/handKeep';
 
 interface LiveScannerProps {
@@ -312,6 +314,8 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
     }
     createdBlobUrlsRef.current.clear();
   }, []);
+
+  const { flash, toggleFlash } = useFlash(streamRef, cameraReady);
 
   // Cleanup camera stream and sensors on close/unmount
   const teardownHardware = useCallback(
@@ -1566,18 +1570,33 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            teardownHardware();
-            onCancel();
-          }}
-          aria-label="Cancel live scan"
-          className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-white/12 bg-[#161B26] px-3 text-xs font-medium text-slate-200 hover:bg-white/10"
-        >
-          <X className="h-4 w-4" />
-          <span>Exit</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {flash !== 'none' && !job && (
+            <button
+              type="button"
+              onClick={() => void toggleFlash()}
+              aria-pressed={flash === 'on'}
+              className={`flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
+                flash === 'on' ? 'border-amber-300 bg-amber-300 text-slate-950' : 'border-white/12 bg-[#161B26] text-slate-200'
+              }`}
+            >
+              <Zap className="h-4 w-4" aria-hidden="true" />
+              <span>Flash</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              teardownHardware();
+              onCancel();
+            }}
+            aria-label="Cancel live scan"
+            className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/12 bg-[#161B26] px-3 text-xs font-medium text-slate-200 hover:bg-white/10"
+          >
+            <X className="h-4 w-4" />
+            <span>Exit</span>
+          </button>
+        </div>
       </div>
 
       {/* Camera Error State */}
@@ -1638,6 +1657,7 @@ export const LiveScanner: React.FC<LiveScannerProps> = ({
           videoRef={videoRef}
           sensorRef={trackerRef}
           cameraReady={cameraReady}
+          flash={flash}
           depthScale={depthScale}
           checkAi={checkAi}
           onCamera={(on) => {
