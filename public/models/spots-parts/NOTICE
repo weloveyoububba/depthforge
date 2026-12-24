@@ -6,5 +6,5 @@ Licensed under the Apache License, Version 2.0 (see LICENSE). Parts of its code 
 Changes by the DepthForge 3D project: turned into one ONNX file for runs of 32 pictures of 256 x 256 and 112 spots, and the
 weights stored at half precision. The model was not trained further.
 
-This is one of two halves of that file, for phones that run it on the processor: "look" reads 8 pictures at a time, "follow"
-follows 28 spots at a time. Together they give the same answers in far less memory.
+Here that file is cut into five parts, for phones that run it on the processor. They look at 4 pictures at a time and hand their
+findings on, which gives the same answers in an eighth of the memory.

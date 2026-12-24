@@ -14,6 +14,13 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-23, owner's Claude, v42: the tracking AI in an eighth of the memory
+- **Why:** step 2 of the in-hand scan took a gigabyte on the processor, more than many phones can spare.
+- **What:** on the processor the tracking AI now runs in five parts (`models/spots-parts`, `spotAiInParts` in `outlineWorker.ts`). They look at 4 pictures at a time, and what they find is kept at half precision outside. Its own memory: 135 instead of 995 MB; the page during step 2 about 800 instead of 1300 to 1580 MB. Same speed, places within 0.0003 pixels. This replaces the two halves of v41. `tools/cut-spots-model.py` makes the parts from the whole file.
+- **Tested:** a whole in-hand scan in Chromium posing as an iPhone, crashed in step 1 on purpose and built to the end: 301 of 302 pictures followed. **Not tested:** a real iPhone.
+- **Mind:** the highest point of the page is now the last step, "Building your item" (1.3 GB in Chromium), which ordinary scans go through as well.
+- **Next:** sharper pictures (4K video or photos; now 1080p), blending colour and detail apart, coverage colours, a small test of Gaussian splats on an iPhone.
+
 ### 2026-12-23, owner's Claude, v41: the in-hand scan keeps off the graphics chip on iPhones
 - **Why:** the owner's log is clear. On his iPhone both AIs of the in-hand scan close the page 3 to 6 seconds after starting on the graphics chip, every time. On the processor the outline AI is ready in 1 to 3 s and got through step 1 in under 6 minutes, but then step 2 tried the chip again.
 - **iPhones and iPads use the processor from the start** (`isIPhone`, `handAiIsSlow` in `outlineClient.ts`). Elsewhere one crash now counts for both AIs. Why the chip fails there is not known.
