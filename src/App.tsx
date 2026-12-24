@@ -24,6 +24,7 @@ import type {
   VideoRenderMode,
 } from './types/studio';
 import { Viewport3D } from './components/Viewport3D';
+import { keepJournal } from './engine/journal';
 import { StudioDock } from './components/StudioDock';
 import { ImportSheet } from './components/ImportSheet';
 import { LiveScanner } from './components/LiveScanner';
@@ -55,7 +56,8 @@ import { describeFusion, type ScanOutcome } from './engine/scanSolver';
 import type { PhotogrammetryReport } from './engine/sceneFusion';
 
 /** Shown next to the name, so it is always clear which version is running */
-const APP_VERSION = 'v36';
+const APP_VERSION = 'v37';
+keepJournal(APP_VERSION);
 
 const INITIAL_SETTINGS: ReconstructionSettings = {
   viewMode: 'mesh',

@@ -1,5 +1,6 @@
 import type { HandPicture } from './handScan';
 import type { Tap } from './itemOutline';
+import { journal } from './journal';
 
 /**
  * A recording of an item turned in the hand, as one file for testing: "DFHAND01", the length of a JSON header, the
@@ -51,6 +52,7 @@ export async function packHand(pictures: HandPicture[], taps: Tap[], app: string
       agent: navigator.userAgent,
       taps,
       stopped,
+      journal: journal(),
       pictures: list.map((p) => ({ time: p.time, width: p.width, height: p.height, sharp: p.sharp, speed: p.speed, bytes: p.blob.size, quat: p.quat && [p.quat.x, p.quat.y, p.quat.z, p.quat.w] })),
     })
   );

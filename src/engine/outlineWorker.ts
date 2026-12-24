@@ -33,6 +33,9 @@ async function load(which: Which, device: 'webgpu' | 'wasm'): Promise<Loaded> {
   const model = await lib.AutoModel.from_pretrained(MODELS[which], {
     device,
     dtype: 'fp32',
+    // By default the engine keeps every piece of graphics memory it ever used, half a gigabyte for the outline AI. Phones close
+    // the page for that. This way it gives back what is not needed any more; the answers stay the same
+    session_options: device === 'webgpu' ? { enableCpuMemArena: false, executionProviders: [{ name: 'webgpu', storageBufferCacheMode: 'lazyRelease' }] } : { enableCpuMemArena: false },
     progress_callback: (info: any) => {
       if (info?.status === 'progress' && typeof info.progress === 'number') scope.postMessage({ type: 'progress', progress: info.progress });
     },

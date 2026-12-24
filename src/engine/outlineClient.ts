@@ -1,35 +1,107 @@
+import { jot } from './journal';
 import type { Followed, Outline, Tap } from './itemOutline';
 import type { Crossed, Moments, Spot } from './spotTrack';
 
 type OnStep = (done: number, all: number) => void;
+type Which = 'outline' | 'spots';
+
+/**
+ * A phone that runs out of memory closes the whole page. So a note is kept while one of these AIs works on the graphics chip:
+ * if the page comes back and the note is still there, that took it down, and the slower way is used from then on.
+ */
+const NOTE = 'depthforge-hand-ai-v37';
+const read = (): Partial<Record<Which, 'busy' | 'no'>> => {
+  try {
+    return JSON.parse(localStorage.getItem(NOTE) ?? '{}');
+  } catch {
+    return {};
+  }
+};
+const note = (which: Which, what: 'busy' | 'no' | null): void => {
+  try {
+    const all = read();
+    if (what) all[which] = what;
+    else delete all[which];
+    localStorage.setItem(NOTE, JSON.stringify(all));
+  } catch {
+    // Storage unavailable: then there is no such safety net
+  }
+};
+if (typeof window !== 'undefined') {
+  for (const which of ['outline', 'spots'] as const) if (read()[which] === 'busy') {
+    note(which, 'no');
+    jot(`the page was closed while the ${which} AI used the graphics chip`);
+  }
+  // Left on purpose, or put away in the app switcher: no crash
+  let away: Which[] = [];
+  const leave = () => {
+    const busy = (['outline', 'spots'] as const).filter((which) => read()[which] === 'busy');
+    away = [...new Set([...away, ...busy])];
+    for (const which of busy) note(which, null);
+  };
+  window.addEventListener('pagehide', leave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return leave();
+    for (const which of away.splice(0)) if (working.has(which)) note(which, 'busy');
+  });
+}
+
+/** Those at work on the graphics chip right now */
+const working = new Set<Which>();
+
+/** Whether one of them took the page down before, so the slower way is used now */
+export const handAiCrashed = (): boolean => Object.values(read()).includes('no');
+
+/** When an AI was last closed. Its memory is given back a moment later, and only then is there room for the next */
+let closedAt = -Infinity;
+export const aiClosed = (): void => void (closedAt = performance.now());
+const PAUSE_MS = 900;
 
 /** One of the two AIs of the in-hand scan, in the background. Closing it gives its memory back, which the next step needs */
 class HandAi {
   private worker: Worker | null = null;
   private waiting: { done: (v: any) => void; fail: (e: Error) => void } | null = null;
   private opening: Promise<void> | null = null;
+  /** Goes up with every opening and closing, so that one that was overtaken knows */
+  private turn = 0;
   protected onStep: OnStep | null = null;
   /** Running without the graphics chip */
   slow = false;
 
-  constructor(private readonly which: 'outline' | 'spots') {}
+  constructor(private readonly which: Which) {}
 
   /** Tries the graphics chip first, then the processor */
   open(onProgress?: (share: number) => void): Promise<void> {
-    this.opening ??= this.start('webgpu', onProgress)
-      .catch((err) => {
+    if (this.opening) return this.opening;
+    const turn = ++this.turn;
+    const mine = (async () => {
+      const wait = closedAt + PAUSE_MS - performance.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      // Closed again meanwhile
+      if (this.turn !== turn) throw new Error('closed');
+      if (read()[this.which] === 'no') return this.start('wasm', onProgress);
+      try {
+        await this.start('webgpu', onProgress);
+      } catch (err) {
+        if (this.turn !== turn) throw err;
         console.warn(`The ${this.which} AI is not on the graphics chip:`, err);
-        return this.start('wasm', onProgress);
-      })
-      .catch((err) => {
-        this.opening = null;
-        throw err;
-      });
-    return this.opening;
+        jot(`${this.which} AI not on the graphics chip: ${String(err)}`);
+        await this.start('wasm', onProgress);
+      }
+    })();
+    this.opening = mine;
+    mine.catch(() => {
+      if (this.turn === turn) this.opening = null;
+    });
+    return mine;
   }
 
   private start(device: 'webgpu' | 'wasm', onProgress?: (share: number) => void): Promise<void> {
     this.worker?.terminate();
+    const began = performance.now();
+    this.chip = device === 'webgpu';
+    if (this.chip) this.toil();
+    jot(`${this.which} AI starting, ${device}`);
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./outlineWorker.ts', import.meta.url), { type: 'module' });
       this.worker = worker;
@@ -41,6 +113,7 @@ class HandAi {
       };
       const fail = (text: string) => {
         window.clearTimeout(timer);
+        this.calm();
         const err = new Error(text);
         if (!ready) {
           worker.terminate();
@@ -66,9 +139,12 @@ class HandAi {
           this.slow = device !== 'webgpu';
           window.clearTimeout(timer);
           ready = true;
+          this.calm();
+          jot(`${this.which} AI ready after ${Math.round((performance.now() - began) / 1000)} s`);
           resolve();
         } else if (m.type === 'step') this.onStep?.(m.done, m.all);
         else if (m.type === 'done') {
+          this.calm();
           this.waiting?.done(m.value);
           this.waiting = null;
         } else if (m.type === 'failed') fail(m.message);
@@ -77,8 +153,24 @@ class HandAi {
     });
   }
 
+  /** On the graphics chip */
+  private chip = false;
+
+  /** Nothing is running, so a page that closes now was not closed by this AI */
+  private calm(): void {
+    if (!this.chip) return;
+    working.delete(this.which);
+    note(this.which, null);
+  }
+
+  private toil(): void {
+    working.add(this.which);
+    note(this.which, 'busy');
+  }
+
   protected run<T>(request: Record<string, unknown>): Promise<T> {
     if (!this.worker) return Promise.reject(new Error(`the ${this.which} AI is closed`));
+    if (this.chip) this.toil();
     return new Promise((done, fail) => {
       this.waiting = { done, fail };
       this.worker!.postMessage(request);
@@ -86,8 +178,13 @@ class HandAi {
   }
 
   close(): void {
-    this.worker?.terminate();
+    if (this.worker) {
+      this.worker.terminate();
+      this.calm();
+      aiClosed();
+    }
     this.worker = null;
+    this.turn++;
     this.opening = null;
     this.waiting?.fail(new Error('closed'));
     this.waiting = null;

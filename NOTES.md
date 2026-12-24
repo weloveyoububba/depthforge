@@ -14,6 +14,15 @@ Claim an area here before you start, and remove your line when you finish.
 
 ## Log (newest first)
 
+### 2026-12-23, owner's Claude, v37: in-hand scan crashed the page on the owner's iPhone
+- **Why:** two screen recordings of v36. At "Starting the outline AI" the page closed and came back, until iOS showed "A problem repeatedly occurred". So the in-hand scan never ran on his phone. Most likely it ran out of memory: the depth AI was still open while the outline AI started.
+- **One AI at a time:** `makeRoomForOtherAi` (`depthEngine.ts`) waits for the depth AI and closes it before the outline AI opens, with a short pause (`aiClosed`), as the memory comes back a moment later. A recording left over is asked about before any AI opens.
+- **Less memory:** `storageBufferCacheMode: 'lazyRelease'` in `outlineWorker.ts`. Measured on a software graphics chip for the outline AI: at most 380 MB instead of 531, and 89 instead of 530 between pictures, same answers. ('disabled' fails in this engine version, fewer pending dispatches changes nothing.)
+- **Safety net:** `outlineClient.ts` keeps a note while one of the two AIs uses the graphics chip. If the page comes back with the note still there, that AI runs the slower way from then on. The key ends in v37: change it to give phones a fresh try.
+- **Log:** new `journal.ts`, a few lines on the phone about what the app was doing. They go along in a saved in-hand recording (`journal` in its header).
+- **Tested in Chromium:** crashing the page on purpose while the outline AI starts, then opening again; a whole in-hand scan without a graphics chip.
+- **Not tested:** a real iPhone. The tracking AI needs about 450 MB by itself and could be the next to fail; then the next try goes without it, as before.
+
 ### 2026-12-22, owner's Claude, v36: smoother cars, and the app updates itself
 - **Why:** a second car scan (made with v34) showed a doubled wheel and dented doors when rebuilt with v35. And twice the owner tested an old version without knowing.
 - **Cars** (only for `plan.big`): up to 36 views instead of 28, and pictures that show only part of the car are used wherever no whole view exists (`scanPlan.ts`). `denseDepth.ts` has a SHINY setting: only strong edges count, as matching reflections put dents into paint and windows.

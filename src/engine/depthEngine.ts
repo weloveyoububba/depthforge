@@ -174,12 +174,25 @@ export const aiIsFast = (): boolean => usingGpu;
 /** Why the slower processor is in use, or null on the graphics chip. Shown on the scan screen. */
 export const slowAiReason = (): string | null => (usingGpu ? null : gpuProblem);
 let gpuProblem = 'graphics chip not offered by this browser';
+/** It has run since the page was opened */
+let worked = false;
 
 /** Closes the AI process and returns its memory. The next photo starts it again from cached files. */
 export function releaseAi(): void {
+  worked ||= cachedPipeline !== null;
   activeWorker?.terminate();
   activeWorker = null;
   cachedPipeline = null;
+}
+
+/**
+ * Closes the AI so that another one can have the memory, waiting first if it is still being started: a start that is cut
+ * off would look like a crash. True when it is known to work, so it need not be tried again before a long job.
+ */
+export async function makeRoomForOtherAi(): Promise<boolean> {
+  const works = Boolean(await (pipelineLoadPromise ?? cachedPipeline)) || worked;
+  releaseAi();
+  return works;
 }
 
 /** Loads the AI ahead of time. Resolves to null when ready, or to a short reason when it can't run. */

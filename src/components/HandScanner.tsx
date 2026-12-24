@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { Check, Pause, Play, RotateCcw } from './icons';
 import { SaveFileButton } from './SaveFileButton';
 import type { StudioScene } from '../types/studio';
-import { aiIsFast, estimateFrameDepth, releaseAi } from '../engine/depthEngine';
+import { aiIsFast, estimateFrameDepth, makeRoomForOtherAi, releaseAi } from '../engine/depthEngine';
 import { measureScanInBackground, solveHandInBackground, alignOutlinesInBackground } from '../engine/fusionClient';
 import { HandRecorder, RATE, withLoad } from '../engine/handRecorder';
 import { dropHand, keepHand, keptHand, noteHand, type KeptHand } from '../engine/handKeep';
@@ -11,7 +11,8 @@ import { packHand } from '../engine/handFile';
 import { buildHandScan, type HandPicture } from '../engine/handScan';
 import { HandCoach } from '../engine/handWatch';
 import { isOn, type Outline, type Tap } from '../engine/itemOutline';
-import { Outliner, SpotFollower } from '../engine/outlineClient';
+import { jot } from '../engine/journal';
+import { aiClosed, Outliner, SpotFollower } from '../engine/outlineClient';
 import type { Pixels } from '../engine/scanFlow';
 import type { ScanOutcome } from '../engine/scanSolver';
 import type { PhoneSensorTracker } from '../engine/sensorTracker';
@@ -199,42 +200,47 @@ export const HandScanner: React.FC<HandScannerProps> = ({
     return () => document.removeEventListener('visibilitychange', hide);
   }, []);
 
-  const openOutliner = useCallback(() => {
+  /** The depth AI has run since the page was opened, so it need not be tried before building */
+  const depthWorksRef = useRef(false);
+
+  const openOutliner = useCallback(async () => {
     setOpening('Getting the outline AI ready');
+    // Two AIs at once are too much for a phone: it closes the whole page
+    const session = sessionRef.current;
+    depthWorksRef.current ||= await makeRoomForOtherAi();
+    aiClosed();
+    if (session !== sessionRef.current) return;
     outlinerRef.current.open((share) => setOpening(share < 0.995 ? `Getting the outline AI ready, ${Math.round(share * 100)}%` : 'Starting the outline AI')).then(
       () => {
         setSlow(outlinerRef.current.slow);
         setOpening(null);
       },
       (err) => {
+        if (session !== sessionRef.current) return;
         console.warn('Outline AI unavailable:', err);
         setOpening("The outline AI couldn't load. Check your connection, then go back and try again");
       }
     );
   }, []);
 
-  useEffect(() => {
-    openOutliner();
-    return () => {
-      sessionRef.current++;
-      recorderRef.current.clear();
-      outlinerRef.current.close();
-      followerRef.current?.close();
-    };
-  }, [openOutliner]);
-
+  // --- a recording left over from before is asked about first, as building it needs all the memory there is
   useEffect(() => {
     let over = false;
     void keptHand().then(async (kept) => {
-      if (over || !kept) return;
+      if (over) return;
+      if (!kept) return void openOutliner();
       setLeft({ kept, file: null });
       const file = asFile(await packHand(withLoad(kept.pictures), kept.taps, 'hand', kept.step));
       if (!over) setLeft((was) => was && { ...was, file });
     });
     return () => {
       over = true;
+      sessionRef.current++;
+      recorderRef.current.clear();
+      outlinerRef.current.close();
+      followerRef.current?.close();
     };
-  }, []);
+  }, [openOutliner]);
 
   useEffect(() => {
     const url = still?.url;
@@ -276,7 +282,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
       reset();
       setNote('That did not work. Tap your item again');
       outlinerRef.current.close();
-      openOutliner();
+      void openOutliner();
     }
   };
 
@@ -343,7 +349,10 @@ export const HandScanner: React.FC<HandScannerProps> = ({
     setPhase('build');
     setNote(null);
     onJob({ share: 0, label: 'Checking the AI', secondsLeft: null });
-    const problem = await checkAi();
+    // Known to work: opening it now would put two AIs side by side
+    depthWorksRef.current ||= await makeRoomForOtherAi();
+    if (!depthWorksRef.current) outlinerRef.current.close();
+    const problem = depthWorksRef.current ? null : await checkAi();
     if (stopped()) return;
     if (problem) {
       // Never waste a good recording: hold on to it until the AI is there
@@ -359,7 +368,9 @@ export const HandScanner: React.FC<HandScannerProps> = ({
     }
     // Known to work; it is opened again when its turn comes, as two AIs at once are too much for some phones
     releaseAi();
+    aiClosed();
     onCamera(false);
+    jot(`building, ${again ? `again, it stopped at step ${again.step}` : `${recorder.shots.length} pictures`}`);
     onJob({ share: 0, label: 'Getting ready', secondsLeft: null });
     const kept: string[] = [];
     let pack: (() => Promise<Blob>) | null = null;
@@ -430,6 +441,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
             if (step !== at) {
               began.push(performance.now());
               void noteHand((at = step), tries);
+              jot(`step ${step}`);
             }
             onJob({ share: marks[step - 1] + spans[step - 1] * share, label, secondsLeft: null });
           },
@@ -458,6 +470,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
           { quality: 'solid', surfaceGapPct: null, scannedViews: made.filmed, kind: 'item', followed: made.followed, allSides: true, inHand: true, took, slow: slowly }
         );
         await dropHand();
+        jot('built');
         return;
       }
     } catch (err) {
@@ -489,7 +502,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
               type="button"
               onClick={() => {
                 reset();
-                openOutliner();
+                void openOutliner();
                 onCamera(true);
               }}
               className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 text-sm font-semibold text-slate-950"
@@ -543,6 +556,7 @@ export const HandScanner: React.FC<HandScannerProps> = ({
                 setLeft(null);
                 setNote(null);
                 void dropHand();
+                void openOutliner();
               }}
               className="flex min-h-[46px] items-center justify-center rounded-xl border border-white/12 bg-[#191F2B] px-4 text-sm font-medium text-slate-100"
             >
